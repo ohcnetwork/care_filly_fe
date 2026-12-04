@@ -15,10 +15,15 @@ import {
   Settings2,
   Sparkles,
   Square,
+  Upload,
   X,
   XCircle,
 } from "lucide-react";
-import type { PointerEvent as ReactPointerEvent, SyntheticEvent } from "react";
+import type {
+  ChangeEvent,
+  PointerEvent as ReactPointerEvent,
+  SyntheticEvent,
+} from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -468,6 +473,7 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
 
   const [micMenuOpen, setMicMenuOpen] = useState(false);
   const micMenuRef = useRef<HTMLDivElement>(null);
+  const audioFileInputRef = useRef<HTMLInputElement>(null);
   const mic = useMicrophoneDevices(micMenuOpen);
   const fillyLanguage = useFillyLanguage();
 
@@ -829,7 +835,7 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
     };
   }, [filly.status]);
 
-  const beginRecording = async () => {
+  const resetResultUi = () => {
     clearFillTimeouts();
     appliedRef.current = false;
     setFilledCount(0);
@@ -838,7 +844,22 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
     setTranscriptMinimized(false);
     setEditingTranscript(false);
     setDraftTranscript("");
+  };
+
+  const beginRecording = async () => {
+    resetResultUi();
     await filly.startRecording({ language: [fillyLanguage.language] });
+  };
+
+  const handleAudioFileSelected = async (
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    // Allow re-selecting the same file after a failure.
+    event.target.value = "";
+    if (!file) return;
+    resetResultUi();
+    await filly.uploadAudioFile(file, { language: [fillyLanguage.language] });
   };
 
   const handleStart = async () => {
@@ -1014,8 +1035,27 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
                     );
                   })}
                 </div>
+                <div className="border-t border-gray-100 p-1">
+                  <button
+                    onClick={() => {
+                      setMicMenuOpen(false);
+                      audioFileInputRef.current?.click();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-gray-600 hover:bg-gray-50"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span className="truncate">{t("upload_audio")}</span>
+                  </button>
+                </div>
               </div>
             )}
+            <input
+              ref={audioFileInputRef}
+              type="file"
+              accept="audio/*"
+              className="hidden"
+              onChange={handleAudioFileSelected}
+            />
             {/* same 64px slot as the recording/paused orb below, so the
                 character doesn't jump position or size once a session starts */}
             <div className="relative flex h-16 w-16 items-center justify-center">
@@ -1153,6 +1193,22 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
             aria-label={t("microphone")}
           >
             <Settings2 className="h-4 w-4" />
+          </button>
+          <input
+            ref={audioFileInputRef}
+            type="file"
+            accept="audio/*"
+            className="hidden"
+            onChange={handleAudioFileSelected}
+          />
+          <button
+            onClick={() => audioFileInputRef.current?.click()}
+            disabled={filly.isStarting}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-gray-500 shadow-lg transition-colors hover:bg-gray-50 disabled:opacity-60"
+            title={t("upload_audio")}
+            aria-label={t("upload_audio")}
+          >
+            <Upload className="h-4 w-4" />
           </button>
           <button
             onClick={handleStart}
