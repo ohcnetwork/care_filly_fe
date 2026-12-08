@@ -12,7 +12,8 @@ export type SupportedStructuredType =
   | "medication_request"
   | "service_request"
   | "time_of_death"
-  | "appointment";
+  | "appointment"
+  | "procedure";
 
 export const SUPPORTED_STRUCTURED_TYPES: SupportedStructuredType[] = [
   "symptom",
@@ -23,6 +24,7 @@ export const SUPPORTED_STRUCTURED_TYPES: SupportedStructuredType[] = [
   "service_request",
   "time_of_death",
   "appointment",
+  "procedure",
 ];
 
 export function isSupportedStructuredType(
