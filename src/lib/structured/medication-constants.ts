@@ -600,6 +600,23 @@ export function resolveDosageFrequency(
     return { timingOption: MEDICATION_REQUEST_TIMING_OPTIONS[aliasKey] };
   }
 
+  // The model often returns "QD (morning)" or "BID (1-0-1)"; resolve the
+  // parenthetical first (it is more specific), then the leading code.
+  const parenthesized = normalized.match(/^(.*?)\s*\(([^)]*)\)\s*$/);
+  if (parenthesized) {
+    const [, head, inner] = parenthesized;
+    const innerKey = MAN_PATTERN.test(inner)
+      ? MAN_FREQUENCY_MAP[inner]
+      : FREQUENCY_ALIASES[inner.trim()];
+    const partKey = innerKey ?? FREQUENCY_ALIASES[head.trim()];
+    if (partKey) {
+      return {
+        timingOption: MEDICATION_REQUEST_TIMING_OPTIONS[partKey],
+        ...(MAN_PATTERN.test(inner) && innerKey ? { text: inner } : {}),
+      };
+    }
+  }
+
   const matched = Object.values(MEDICATION_REQUEST_TIMING_OPTIONS).find(
     (option) =>
       option.display.toLowerCase() === normalized ||
