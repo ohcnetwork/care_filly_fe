@@ -165,7 +165,7 @@ export async function deserializeSymptoms(
 
         const { code, error } = await resolveFindingCode(
           snomed,
-          "system-condition-code",
+          "system-symptom-code",
           "symptom",
         );
         if (error) errors.push(error);
@@ -443,8 +443,7 @@ export function deserializeTimeOfDeath(
     typeof first === "string"
       ? first
       : ((first as Record<string, unknown>)?.deceased_datetime as
-          | string
-          | undefined);
+          string | undefined);
 
   const local = candidate?.trim().replace(/Z$|[+-]\d{2}:?\d{2}$/i, "");
   const validated = validateTime(local);
