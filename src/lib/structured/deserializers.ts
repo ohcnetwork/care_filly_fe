@@ -130,6 +130,19 @@ function normalizeEnumValue<T extends readonly string[]>(
   return (match as T[number] | undefined) ?? fallback;
 }
 
+// Backend accepts this code in place of any valueset-bound code.
+const OTHER_CODE_SYSTEM = "http://ohc.network/codes";
+const OTHER_CODE = "other";
+
+/** Typed-in entries all share the "other" code, so their text tells them apart. */
+function findingKey(code: Code): string {
+  if (code.system !== OTHER_CODE_SYSTEM || code.code !== OTHER_CODE) {
+    return code.code;
+  }
+  const text = (code.display ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  return `${OTHER_CODE_SYSTEM}|${text}`;
+}
+
 async function resolveFindingCode(
   snomed: SnomedInfo,
   valueSetSlug: string,
@@ -137,13 +150,18 @@ async function resolveFindingCode(
 ): Promise<{ code: Code | null; error?: string }> {
   const displayNames = normalizeDisplayNames(snomed.display_names);
   const code = await lookupCode(snomed.code, displayNames, valueSetSlug);
-  if (!code) {
+  if (code) return { code };
+
+  const text = displayNames[0]?.replace(/\s+/g, " ");
+  if (!text) {
     return {
       code: null,
       error: `Could not find a ${label} matching "${formatDisplayNames(displayNames)}". Please enter manually.`,
     };
   }
-  return { code };
+  return {
+    code: { system: OTHER_CODE_SYSTEM, code: OTHER_CODE, display: text },
+  };
 }
 
 export async function deserializeSymptoms(
@@ -155,7 +173,7 @@ export async function deserializeSymptoms(
 
   const errors: string[] = [];
   const current = (currentData ?? []) as Array<{ code: Code }>;
-  const currentCodes = new Set(current.map((s) => s.code.code));
+  const currentCodes = new Set(current.map((s) => findingKey(s.code)));
   const parsed = await Promise.all(
     data.map(async (item) => {
       try {
@@ -210,7 +228,7 @@ export async function deserializeSymptoms(
 
   const merged = [
     ...current,
-    ...dedupeByCode(parsed, currentCodes, (s) => s.code.code),
+    ...dedupeByCode(parsed, currentCodes, (s) => findingKey(s.code)),
   ];
 
   return { data: merged, errors };
@@ -225,7 +243,7 @@ export async function deserializeDiagnosis(
 
   const errors: string[] = [];
   const current = (currentData ?? []) as Array<{ code: Code }>;
-  const currentCodes = new Set(current.map((s) => s.code.code));
+  const currentCodes = new Set(current.map((s) => findingKey(s.code)));
   const parsed = await Promise.all(
     data.map(async (item) => {
       try {
@@ -283,7 +301,7 @@ export async function deserializeDiagnosis(
 
   const merged = [
     ...current,
-    ...dedupeByCode(parsed, currentCodes, (s) => s.code.code),
+    ...dedupeByCode(parsed, currentCodes, (s) => findingKey(s.code)),
   ];
 
   return { data: merged, errors };
