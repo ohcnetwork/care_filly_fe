@@ -9,19 +9,19 @@ import {
 import type { Code } from "./types";
 import { lookupCode } from "./valueset";
 
-interface SnomedInfo {
+export interface SnomedInfo {
   code: string;
   display_names: string[];
 }
 
-interface DeserializeResult<T> {
+export interface DeserializeResult<T> {
   data: T;
   errors: string[];
 }
 
 /** Drops items already in `existingCodes` and duplicates within `parsed`
  * itself — a single extraction can return the same finding twice. */
-function dedupeByCode<T>(
+export function dedupeByCode<T>(
   parsed: (T | undefined)[],
   existingCodes: Set<string>,
   codeOf: (item: T) => string,
@@ -130,7 +130,7 @@ function normalizeEnumValue<T extends readonly string[]>(
   return (match as T[number] | undefined) ?? fallback;
 }
 
-async function resolveFindingCode(
+export async function resolveFindingCode(
   snomed: SnomedInfo,
   valueSetSlug: string,
   label: string,

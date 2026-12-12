@@ -163,7 +163,7 @@ function complaintMentionsFinding(
  * occurrences can never be in the future, and should not predate a
  * reasonable clinical bound.
  */
-function isPlausiblePastDate(
+export function isPlausiblePastDate(
   dateStr: string,
   referenceDate: Date = new Date(),
 ): boolean {
@@ -214,8 +214,7 @@ export function resolveOnsetDatetime(
   }
 
   const duration = row.onset_duration as
-    | { value?: number | string; unit?: string }
-    | undefined;
+    { value?: number | string; unit?: string } | undefined;
   const durationValue = Number(duration?.value);
   if (Number.isFinite(durationValue) && durationValue > 0 && duration?.unit) {
     return formatDateQueryString(
