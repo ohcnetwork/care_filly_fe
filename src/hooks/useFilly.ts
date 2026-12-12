@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { VadRecorder, preloadVad } from "@/lib/filly-engine";
+import { VadRecorder, preloadVad, segmentAudioFile } from "@/lib/filly-engine";
 import {
   MedispeakApiError,
   type MedispeakResult,
@@ -86,6 +86,9 @@ function isRecommittableFailure(data: MedispeakResult): boolean {
 const COMMIT_RETRY_ATTEMPTS = 3;
 const COMMIT_RETRY_DELAY_MS = 1500;
 
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+const UPLOAD_CONCURRENCY = 4;
+
 interface StartOptions {
   encounterId?: string;
   templateIds?: string[];
@@ -115,6 +118,7 @@ interface UseFillyReturn {
   pauseRecording: () => void;
   resumeRecording: () => void;
   stopRecording: () => Promise<void>;
+  uploadAudioFile: (file: File, options?: StartOptions) => Promise<void>;
   cancelRecording: () => Promise<void>;
   reset: () => Promise<void>;
   retryStructuring: (transcript: string) => Promise<void>;
@@ -278,6 +282,25 @@ export function useFilly({
     [onTranscript],
   );
 
+  /** Commit the session's uploaded segments, then poll through to a result. */
+  const commitAndFinish = useCallback(
+    async (handle: MedispeakSessionHandle) => {
+      await commitMedispeakSession(handle);
+      let data = await awaitMedispeakResult(handle);
+      for (
+        let attempt = 0;
+        isRecommittableFailure(data) && attempt < COMMIT_RETRY_ATTEMPTS;
+        attempt++
+      ) {
+        await new Promise((r) => setTimeout(r, COMMIT_RETRY_DELAY_MS));
+        await commitMedispeakSession(handle);
+        data = await awaitMedispeakResult(handle);
+      }
+      finishWithMedispeakResult(data);
+    },
+    [awaitMedispeakResult, finishWithMedispeakResult],
+  );
+
   // ── recording lifecycle ──────────────────────────────────────────────────
 
   const startRecording = useCallback(
@@ -366,31 +389,83 @@ export function useFilly({
       await Promise.allSettled(pendingUploadsRef.current);
       pendingUploadsRef.current = [];
 
-      await commitMedispeakSession(handle);
-      let data = await awaitMedispeakResult(handle);
-      for (
-        let attempt = 0;
-        isRecommittableFailure(data) && attempt < COMMIT_RETRY_ATTEMPTS;
-        attempt++
-      ) {
-        await new Promise((r) => setTimeout(r, COMMIT_RETRY_DELAY_MS));
-        await commitMedispeakSession(handle);
-        data = await awaitMedispeakResult(handle);
-      }
-      finishWithMedispeakResult(data);
+      await commitAndFinish(handle);
     } catch (err) {
       const message = describeStopError(err);
       setError(message);
       updateStatus("failed");
       onError?.(err instanceof Error ? err : new Error(message));
     }
-  }, [
-    stopTimer,
-    updateStatus,
-    awaitMedispeakResult,
-    finishWithMedispeakResult,
-    onError,
-  ]);
+  }, [stopTimer, updateStatus, commitAndFinish, onError]);
+
+  const uploadAudioFile = useCallback(
+    async (file: File, options?: StartOptions) => {
+      setError(null);
+      setResult(null);
+      pendingUploadsRef.current = [];
+      segmentSeqRef.current = 0;
+      accumulatedRef.current = 0;
+      setDuration(0);
+
+      if (file.size > MAX_UPLOAD_BYTES) {
+        const message = "This audio file is too large. The limit is 100 MB.";
+        setError(message);
+        updateStatus("failed");
+        onError?.(new Error(message));
+        return;
+      }
+
+      updateStatus("processing");
+      try {
+        await ensureFillyBackendAvailable();
+
+        const { facilityId, formFields, language } =
+          await buildSessionExtras(options);
+
+        const handle = await createMedispeakSession({
+          facilityId,
+          fields: buildFieldSpecs(formFields),
+          language,
+        });
+        medispeakHandleRef.current = handle;
+
+        // Bounded parallelism so a long file isn't held in memory as one
+        // burst of simultaneous uploads.
+        const inFlight = new Set<Promise<void>>();
+        let total = 0;
+        let failed = 0;
+        for await (const wav of segmentAudioFile(file)) {
+          const seq = segmentSeqRef.current++;
+          total++;
+          const upload: Promise<void> = uploadMedispeakSegment(handle, seq, wav)
+            .catch((err) => {
+              failed++;
+              if (DEBUG)
+                console.warn("[Filly] segment upload failed:", seq, err);
+            })
+            .finally(() => inFlight.delete(upload));
+          inFlight.add(upload);
+          if (inFlight.size >= UPLOAD_CONCURRENCY) await Promise.race(inFlight);
+        }
+        await Promise.allSettled(inFlight);
+
+        if (total === 0) {
+          throw new Error("No speech was detected in that audio file.");
+        }
+        if (failed === total) {
+          throw new Error("Failed to upload the audio. Please try again.");
+        }
+
+        await commitAndFinish(handle);
+      } catch (err) {
+        const message = describeStopError(err);
+        setError(message);
+        updateStatus("failed");
+        onError?.(err instanceof Error ? err : new Error(message));
+      }
+    },
+    [buildSessionExtras, updateStatus, commitAndFinish, onError],
+  );
 
   const runRetry = useCallback(
     async (params: RetryParams) => {
@@ -459,6 +534,7 @@ export function useFilly({
     pauseRecording,
     resumeRecording,
     stopRecording,
+    uploadAudioFile,
     cancelRecording,
     reset,
     retryStructuring,

@@ -21,6 +21,7 @@ const VAD_VERSION: string = JSON.parse(
 
 const VAD_ASSETS: Array<[dir: string, file: string]> = [
   [vadDist, "silero_vad_v5.onnx"],
+  [vadDist, "silero_vad_legacy.onnx"],
   [vadDist, "vad.worklet.bundle.min.js"],
   [ortDist, "ort-wasm.wasm"],
   [ortDist, "ort-wasm-simd.wasm"],
