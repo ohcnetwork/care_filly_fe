@@ -572,7 +572,11 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
 
           const fillField = () => {
             if (field.structuredType && field.structuredEntries === undefined) {
-              highlightFieldByLabel(field.label, !!field.error);
+              highlightFieldByLabel(
+                field.label,
+                !!field.error && !field.warning,
+                !!field.warning,
+              );
               setFilledCount((count) => count + 1);
               return;
             }
@@ -1766,7 +1770,11 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
                           key={`${field.linkId}-${i}`}
                           type="button"
                           onClick={() =>
-                            highlightFieldByLabel(field.label, !!field.error)
+                            highlightFieldByLabel(
+                              field.label,
+                              !!field.error && !field.warning,
+                              !!field.warning,
+                            )
                           }
                           title={t("go_to_field")}
                           className={cn(
@@ -1969,12 +1977,24 @@ function findQuestionContainerByLabel(label: string): HTMLElement | null {
   return target;
 }
 
-function highlightFieldByLabel(label: string, isError = false): void {
+function highlightFieldByLabel(
+  label: string,
+  isError = false,
+  isWarning = false,
+): void {
   const target = findQuestionContainerByLabel(label);
   if (!target) return;
 
-  const HIGHLIGHT_CLASS = isError ? "filly-highlight-error" : "filly-highlight";
-  target.classList.remove("filly-highlight", "filly-highlight-error");
+  const HIGHLIGHT_CLASS = isError
+    ? "filly-highlight-error"
+    : isWarning
+      ? "filly-highlight-warning"
+      : "filly-highlight";
+  target.classList.remove(
+    "filly-highlight",
+    "filly-highlight-error",
+    "filly-highlight-warning",
+  );
   void target.offsetWidth;
   target.classList.add(HIGHLIGHT_CLASS);
   target.scrollIntoView({ behavior: "smooth", block: "center" });

@@ -103,7 +103,7 @@ export function useFillyPreference(): UseFillyPreferenceReturn {
 
   return {
     enabled: Boolean(filly.enabled),
-    fieldFillDelayMs: delay === 0 || delay === 100 ? delay : 500,
+    fieldFillDelayMs: delay === 0 || delay === 500 ? delay : 100,
     isLoading,
     error: error instanceof Error ? error.message : null,
     isSaving: mutation.isPending,
