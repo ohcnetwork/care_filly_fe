@@ -24,6 +24,7 @@ import { useEffect, useRef } from "react";
 
 import type { FillyStatus } from "@/lib/types/filly";
 import { cn } from "@/lib/utils";
+import { reportWebglFailure } from "@/lib/webgl";
 
 export interface FillyAvatarProps {
   status: FillyStatus;
@@ -167,135 +168,144 @@ export function FillyAvatar({
     let cancelled = false;
     let dispose: (() => void) | undefined;
 
-    loadAvatarLibs().then(([mascot, THREE, { RoomEnvironment }]) => {
-      if (cancelled) return;
+    loadAvatarLibs()
+      .then(([mascot, THREE, { RoomEnvironment }]) => {
+        if (cancelled) return;
 
-      const renderer = new THREE.WebGLRenderer({
-        canvas,
-        alpha: true,
-        antialias: true,
-        powerPreference: "low-power",
-      });
-      renderer.toneMapping = THREE.NeutralToneMapping;
-      renderer.toneMappingExposure = 1;
-      renderer.outputColorSpace = THREE.SRGBColorSpace;
-
-      const scene = new THREE.Scene();
-      const camera = new THREE.PerspectiveCamera(mascot.CAMERA_FOV, 1, 0.1, 50);
-      camera.position.set(...mascot.CAMERA_POSITION);
-      camera.lookAt(...mascot.CAMERA_TARGET);
-
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      const room = new RoomEnvironment();
-      const envRT = pmrem.fromScene(room, 0.04);
-      scene.environment = envRT.texture;
-      scene.environmentIntensity = mascot.ENVIRONMENT_INTENSITY;
-      pmrem.dispose();
-      room.dispose();
-
-      addLights(THREE, scene);
-
-      const model = new mascot.FillyModel();
-      scene.add(model);
-
-      const animator = new mascot.FillyAnimator();
-
-      const resize = () => {
-        const rect = wrapper.getBoundingClientRect();
-        const w = Math.max(1, rect.width);
-        const h = Math.max(1, rect.height);
-        // Avatars render small (down to ~28px CSS), so even on 1x displays a
-        // plain devicePixelRatio backing buffer is too few samples for crisp
-        // edges — force at least 3x supersampling, capped at 4x since the
-        // canvas is tiny (the extra pixels cost is negligible either way).
-        const pixelRatio = Math.min(
-          Math.max(window.devicePixelRatio || 1, 3),
-          4,
-        );
-        renderer.setPixelRatio(pixelRatio);
-        renderer.setSize(w, h, false);
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
-      };
-      resize();
-      const ro = new ResizeObserver(resize);
-      ro.observe(wrapper);
-
-      const io =
-        typeof IntersectionObserver !== "undefined"
-          ? new IntersectionObserver(
-              (entries) => {
-                for (const e of entries) onScreen = e.isIntersecting;
-              },
-              { threshold: 0 },
-            )
-          : null;
-      let onScreen = true;
-      io?.observe(wrapper);
-
-      const onPointerMove = (e: PointerEvent) => {
-        const r = wrapper.getBoundingClientRect();
-        const cx = r.left + r.width / 2;
-        const cy = r.top + r.height / 2;
-        const hw = Math.max(1, window.innerWidth / 2);
-        const hh = Math.max(1, window.innerHeight / 2);
-        animator.setPointer((e.clientX - cx) / hw, -(e.clientY - cy) / hh);
-        // Any cursor movement on the page counts as activity — Filly only
-        // falls asleep once the cursor has been still for IDLE_SLEEP_MS.
-        lastCursorActivityRef.current = performance.now();
-      };
-      window.addEventListener("pointermove", onPointerMove, {
-        passive: true,
-      });
-
-      let raf = 0;
-      let last = performance.now();
-      const loop = (t: number) => {
-        raf = requestAnimationFrame(loop);
-        const dt = Math.min(0.1, (t - last) / 1000);
-        last = t;
-        if (!onScreen) return;
-
-        const live = liveRef.current;
-        let targetState = mascot.mapStatusToState(live.status, {
-          speaking: live.speaking,
+        const renderer = new THREE.WebGLRenderer({
+          canvas,
+          alpha: true,
+          antialias: true,
+          powerPreference: "low-power",
         });
-        const override = overrideRef.current;
-        if (override.state && t < override.until) {
-          targetState = override.state;
-        } else {
-          if (override.state) overrideRef.current = { state: null, until: 0 };
-          if (
-            t - lastCursorActivityRef.current > IDLE_SLEEP_MS &&
-            live.status === "idle"
-          ) {
-            targetState = "sleepy";
-          } else if (
-            t - lastInteractionRef.current > IDLE_SLEEP_MS &&
-            (live.status === "completed" || live.status === "failed")
-          ) {
-            targetState = "idle";
-          }
-        }
-        animator.setState(targetState);
-        animator.setAudioLevel(live.audioLevel ?? null);
-        animator.update(dt);
-        model.applyPose(animator.pose, animator.time);
-        renderer.render(scene, camera);
-      };
-      raf = requestAnimationFrame(loop);
+        renderer.toneMapping = THREE.NeutralToneMapping;
+        renderer.toneMappingExposure = 1;
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
 
-      dispose = () => {
-        cancelAnimationFrame(raf);
-        ro.disconnect();
-        io?.disconnect();
-        window.removeEventListener("pointermove", onPointerMove);
-        scene.remove(model);
-        model.dispose();
-        envRT.texture.dispose();
-        renderer.dispose();
-      };
-    });
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(
+          mascot.CAMERA_FOV,
+          1,
+          0.1,
+          50,
+        );
+        camera.position.set(...mascot.CAMERA_POSITION);
+        camera.lookAt(...mascot.CAMERA_TARGET);
+
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        const room = new RoomEnvironment();
+        const envRT = pmrem.fromScene(room, 0.04);
+        scene.environment = envRT.texture;
+        scene.environmentIntensity = mascot.ENVIRONMENT_INTENSITY;
+        pmrem.dispose();
+        room.dispose();
+
+        addLights(THREE, scene);
+
+        const model = new mascot.FillyModel();
+        scene.add(model);
+
+        const animator = new mascot.FillyAnimator();
+
+        const resize = () => {
+          const rect = wrapper.getBoundingClientRect();
+          const w = Math.max(1, rect.width);
+          const h = Math.max(1, rect.height);
+          // Avatars render small (down to ~28px CSS), so even on 1x displays a
+          // plain devicePixelRatio backing buffer is too few samples for crisp
+          // edges — force at least 3x supersampling, capped at 4x since the
+          // canvas is tiny (the extra pixels cost is negligible either way).
+          const pixelRatio = Math.min(
+            Math.max(window.devicePixelRatio || 1, 3),
+            4,
+          );
+          renderer.setPixelRatio(pixelRatio);
+          renderer.setSize(w, h, false);
+          camera.aspect = w / h;
+          camera.updateProjectionMatrix();
+        };
+        resize();
+        const ro = new ResizeObserver(resize);
+        ro.observe(wrapper);
+
+        const io =
+          typeof IntersectionObserver !== "undefined"
+            ? new IntersectionObserver(
+                (entries) => {
+                  for (const e of entries) onScreen = e.isIntersecting;
+                },
+                { threshold: 0 },
+              )
+            : null;
+        let onScreen = true;
+        io?.observe(wrapper);
+
+        const onPointerMove = (e: PointerEvent) => {
+          const r = wrapper.getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const cy = r.top + r.height / 2;
+          const hw = Math.max(1, window.innerWidth / 2);
+          const hh = Math.max(1, window.innerHeight / 2);
+          animator.setPointer((e.clientX - cx) / hw, -(e.clientY - cy) / hh);
+          // Any cursor movement on the page counts as activity — Filly only
+          // falls asleep once the cursor has been still for IDLE_SLEEP_MS.
+          lastCursorActivityRef.current = performance.now();
+        };
+        window.addEventListener("pointermove", onPointerMove, {
+          passive: true,
+        });
+
+        let raf = 0;
+        let last = performance.now();
+        const loop = (t: number) => {
+          raf = requestAnimationFrame(loop);
+          const dt = Math.min(0.1, (t - last) / 1000);
+          last = t;
+          if (!onScreen) return;
+
+          const live = liveRef.current;
+          let targetState = mascot.mapStatusToState(live.status, {
+            speaking: live.speaking,
+          });
+          const override = overrideRef.current;
+          if (override.state && t < override.until) {
+            targetState = override.state;
+          } else {
+            if (override.state) overrideRef.current = { state: null, until: 0 };
+            if (
+              t - lastCursorActivityRef.current > IDLE_SLEEP_MS &&
+              live.status === "idle"
+            ) {
+              targetState = "sleepy";
+            } else if (
+              t - lastInteractionRef.current > IDLE_SLEEP_MS &&
+              (live.status === "completed" || live.status === "failed")
+            ) {
+              targetState = "idle";
+            }
+          }
+          animator.setState(targetState);
+          animator.setAudioLevel(live.audioLevel ?? null);
+          animator.update(dt);
+          model.applyPose(animator.pose, animator.time);
+          renderer.render(scene, camera);
+        };
+        raf = requestAnimationFrame(loop);
+
+        dispose = () => {
+          cancelAnimationFrame(raf);
+          ro.disconnect();
+          io?.disconnect();
+          window.removeEventListener("pointermove", onPointerMove);
+          scene.remove(model);
+          model.dispose();
+          envRT.texture.dispose();
+          renderer.dispose();
+        };
+      })
+      .catch(() => {
+        if (!cancelled) reportWebglFailure();
+      });
 
     return () => {
       cancelled = true;

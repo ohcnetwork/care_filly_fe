@@ -45,6 +45,7 @@ import type {
   ScribeInvoke,
 } from "@/lib/types/filly";
 import { cn } from "@/lib/utils";
+import { isWebglUsable, onWebglFailure } from "@/lib/webgl";
 
 import { Button } from "@/components/ui/button";
 
@@ -499,7 +500,14 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
   // Lets the widget be dragged clear of a page's own submit button.
   // Deferred to render (not module scope) so a plugin-config override that
   // loads after mount is still picked up — same pattern as useFillyLanguage.
-  const MASCOT_ENABLED = useMemo(resolveMascotEnabled, []);
+  const mascotConfigured = useMemo(
+    () => resolveMascotEnabled() && isWebglUsable(),
+    [],
+  );
+  // Falls back to the plain layout if the 3D scene fails to start.
+  const [mascotBroken, setMascotBroken] = useState(false);
+  useEffect(() => onWebglFailure(() => setMascotBroken(true)), []);
+  const MASCOT_ENABLED = mascotConfigured && !mascotBroken;
   const fabDrag = useDraggableFab(MASCOT_ENABLED);
   const fabDragStyle = {
     transform: `translate3d(${fabDrag.offset.x}px, ${fabDrag.offset.y}px, 0)`,
