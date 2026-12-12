@@ -20,7 +20,7 @@
   "dependencies": {
     "@radix-ui/react-slot": "^1.2.0",
     "@radix-ui/react-switch": "^1.2.2",
-    "@ricky0123/vad-web": "^0.0.24",
+    "@ricky0123/vad-web": "^0.0.31",
     "@tailwindcss/forms": "^0.5.10",
     "@tailwindcss/typography": "^0.5.16",
     "@tailwindcss/vite": "^4.1.3",
