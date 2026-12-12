@@ -39,9 +39,23 @@ export class MedispeakApiError extends Error {
   constructor(
     message: string,
     public readonly code?: string,
+    public readonly status?: number,
   ) {
     super(message);
   }
+}
+
+/** Network failures and 408/429/5xx are transient; other 4xx will not succeed on retry. */
+export function isRetryableUploadError(err: unknown): boolean {
+  if (err instanceof MedispeakApiError) {
+    const { status } = err;
+    return (
+      status !== undefined &&
+      (status >= 500 || status === 408 || status === 429)
+    );
+  }
+  // fetch() rejects with a TypeError when the request never completes.
+  return err instanceof TypeError;
 }
 
 /**
@@ -102,6 +116,7 @@ async function parseError(response: Response): Promise<never> {
   throw new MedispeakApiError(
     data.error?.message ?? `Request failed with status ${response.status}`,
     data.error?.code,
+    response.status,
   );
 }
 

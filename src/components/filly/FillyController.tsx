@@ -15,12 +15,12 @@ import {
   Settings2,
   Sparkles,
   Square,
-  Upload,
   X,
   XCircle,
 } from "lucide-react";
 import type {
   ChangeEvent,
+  MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
   SyntheticEvent,
 } from "react";
@@ -49,11 +49,14 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 
 import { FillyAvatar } from "@/components/filly/FillyAvatar";
+import { FillySettingsMenu } from "@/components/filly/FillySettingsMenu";
+import { RecordingHistoryPanel } from "@/components/filly/RecordingHistoryPanel";
 
 import { useFilly } from "@/hooks/useFilly";
 import { useFillyLanguage } from "@/hooks/useFillyLanguage";
 import { useFillyPreference } from "@/hooks/useFillyPreference";
 import { useMicrophoneDevices } from "@/hooks/useMicrophoneDevices";
+import { useRecordingHistory } from "@/hooks/useRecordingHistory";
 import { useTranslation } from "@/hooks/useTranslation";
 
 interface FillyControllerProps {
@@ -476,7 +479,12 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
   const audioFileInputRef = useRef<HTMLInputElement>(null);
   const mic = useMicrophoneDevices(micMenuOpen);
   const fillyLanguage = useFillyLanguage();
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const history = useRecordingHistory(micMenuOpen);
 
+  useEffect(() => {
+    if (!micMenuOpen) setHistoryOpen(false);
+  }, [micMenuOpen]);
   useEffect(() => {
     if (!micMenuOpen) return;
     const handlePointerDown = (e: PointerEvent) => {
@@ -866,6 +874,31 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
     await beginRecording();
   };
 
+  const openMenuFromContextMenu = (e: ReactMouseEvent) => {
+    e.preventDefault();
+    setMicMenuOpen(true);
+  };
+
+  const handleProcessAgain = async (sessionId: string) => {
+    setMicMenuOpen(false);
+    resetResultUi();
+    await filly.processStoredSession(sessionId, {
+      language: [fillyLanguage.language],
+    });
+  };
+
+  const historyPanel = (
+    <RecordingHistoryPanel
+      sessions={history.sessions}
+      isLoading={history.isLoading}
+      loadAudio={history.loadAudio}
+      onBack={() => setHistoryOpen(false)}
+      onProcess={handleProcessAgain}
+      onDelete={history.remove}
+      onClear={history.clear}
+    />
+  );
+
   const handleStop = async () => {
     await filly.stopRecording();
   };
@@ -932,122 +965,22 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
           onPointerDown={fabDrag.onPointerDown}
           onClickCapture={fabDrag.onClickCapture}
           onDoubleClick={fabDrag.resetPosition}
+          onContextMenu={openMenuFromContextMenu}
           title={t("ai_filly")}
         >
           <LongPressIndicator progress={fabDrag.longPressProgress} twoStage />
           <div ref={micMenuRef} className="relative flex items-center gap-2">
             {micMenuOpen && (
-              <div className="absolute right-0 bottom-full mb-2 w-64 overflow-hidden rounded-xl border border-gray-100 bg-white shadow-xl">
-                <div className="flex items-center justify-between border-b border-gray-100 px-3 py-2 bg-linear-to-r from-primary-100 to-transparent">
-                  <span className="text-[11px] font-semibold tracking-wide text-gray-500 uppercase">
-                    {t("microphone")}
-                  </span>
-                  <Button
-                    onClick={() => setMicMenuOpen(false)}
-                    className="rounded-md size-5 text-gray-400 hover:bg-gray-100"
-                    title={t("close")}
-                    variant="ghost"
-                    size="icon"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-                <div className="max-h-48 overflow-y-auto p-1">
-                  {mic.error ? (
-                    <p className="px-2 py-1.5 text-xs text-gray-500">
-                      {t("microphone_permission_required")}
-                    </p>
-                  ) : mic.isLoading ? (
-                    <div className="flex items-center justify-center py-3">
-                      <Loader2 className="h-4 w-4 animate-spin text-gray-400" />
-                    </div>
-                  ) : mic.devices.length === 0 ? (
-                    <p className="px-2 py-1.5 text-xs text-gray-500">
-                      {t("no_microphones_found")}
-                    </p>
-                  ) : (
-                    mic.devices.map((device) => {
-                      const selected = device.deviceId === mic.selectedDeviceId;
-                      return (
-                        <button
-                          key={device.deviceId}
-                          onClick={() => {
-                            mic.selectDevice(device.deviceId);
-                            setMicMenuOpen(false);
-                          }}
-                          className={cn(
-                            "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs",
-                            selected
-                              ? "bg-primary-50 font-medium text-primary-700"
-                              : "text-gray-600 hover:bg-gray-50",
-                          )}
-                        >
-                          <span
-                            className={cn(
-                              "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border",
-                              selected
-                                ? "border-primary-600"
-                                : "border-gray-300",
-                            )}
-                          >
-                            {selected && (
-                              <span className="h-1.5 w-1.5 rounded-full bg-primary-600" />
-                            )}
-                          </span>
-                          <span className="truncate">{device.label}</span>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-                <div className="border-y border-gray-100 px-3 py-2 text-[11px] font-semibold tracking-wide text-gray-500 uppercase bg-linear-to-r from-primary-100 to-transparent">
-                  {t("language")}
-                </div>
-                <div className="max-h-48 overflow-y-auto p-1">
-                  {fillyLanguage.options.map((option) => {
-                    const selected = option.code === fillyLanguage.language;
-                    return (
-                      <button
-                        key={option.code}
-                        onClick={() => {
-                          fillyLanguage.selectLanguage(option.code);
-                          setMicMenuOpen(false);
-                        }}
-                        className={cn(
-                          "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs",
-                          selected
-                            ? "bg-primary-50 font-medium text-primary-700"
-                            : "text-gray-600 hover:bg-gray-50",
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border",
-                            selected ? "border-primary-600" : "border-gray-300",
-                          )}
-                        >
-                          {selected && (
-                            <span className="h-1.5 w-1.5 rounded-full bg-primary-600" />
-                          )}
-                        </span>
-                        <span className="truncate">{t(option.labelKey)}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="border-t border-gray-100 p-1">
-                  <button
-                    onClick={() => {
-                      setMicMenuOpen(false);
-                      audioFileInputRef.current?.click();
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-gray-600 hover:bg-gray-50"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    <span className="truncate">{t("upload_audio")}</span>
-                  </button>
-                </div>
-              </div>
+              <FillySettingsMenu
+                mic={mic}
+                language={fillyLanguage}
+                historyOpen={historyOpen}
+                historyPanel={historyPanel}
+                historyCount={history.sessions.length}
+                onOpenHistory={() => setHistoryOpen(true)}
+                onClose={() => setMicMenuOpen(false)}
+                onUploadAudio={() => audioFileInputRef.current?.click()}
+              />
             )}
             <input
               ref={audioFileInputRef}
@@ -1090,101 +1023,22 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
         onPointerDown={fabDrag.onPointerDown}
         onClickCapture={fabDrag.onClickCapture}
         onDoubleClick={fabDrag.resetPosition}
+        onContextMenu={openMenuFromContextMenu}
         title={t("ai_filly")}
       >
         <LongPressIndicator progress={fabDrag.longPressProgress} />
         <div ref={micMenuRef} className="relative flex items-center gap-2">
           {micMenuOpen && (
-            <div className="absolute right-0 bottom-full mb-2 w-64 overflow-hidden rounded-xl border border-gray-100 bg-white shadow-xl">
-              <div className="border-b border-gray-100 px-3 py-2 text-[11px] font-semibold tracking-wide text-gray-500 uppercase bg-linear-to-r from-primary-100 to-transparent">
-                {t("microphone")}
-              </div>
-              <div className="max-h-48 overflow-y-auto p-1">
-                {mic.error ? (
-                  <p className="px-2 py-1.5 text-xs text-gray-500">
-                    {t("microphone_permission_required")}
-                  </p>
-                ) : mic.isLoading ? (
-                  <div className="flex items-center justify-center py-3">
-                    <Loader2 className="h-4 w-4 animate-spin text-gray-400" />
-                  </div>
-                ) : mic.devices.length === 0 ? (
-                  <p className="px-2 py-1.5 text-xs text-gray-500">
-                    {t("no_microphones_found")}
-                  </p>
-                ) : (
-                  mic.devices.map((device) => {
-                    const selected = device.deviceId === mic.selectedDeviceId;
-                    return (
-                      <button
-                        key={device.deviceId}
-                        onClick={() => {
-                          mic.selectDevice(device.deviceId);
-                          setMicMenuOpen(false);
-                        }}
-                        className={cn(
-                          "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs",
-                          selected
-                            ? "bg-primary-50 font-medium text-primary-700"
-                            : "text-gray-600 hover:bg-gray-50",
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border",
-                            selected
-                              ? "border-primary-600 bg-primary-600"
-                              : "border-gray-300 bg-white",
-                          )}
-                        >
-                          {selected && (
-                            <Check className="h-2.5 w-2.5 text-white" />
-                          )}
-                        </span>
-                        <span className="truncate">{device.label}</span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-              <div className="border-y border-gray-100 px-3 py-2 text-[11px] font-semibold tracking-wide text-gray-500 uppercase bg-linear-to-r from-primary-100 to-transparent">
-                {t("language")}
-              </div>
-              <div className="max-h-48 overflow-y-auto p-1">
-                {fillyLanguage.options.map((option) => {
-                  const selected = option.code === fillyLanguage.language;
-                  return (
-                    <button
-                      key={option.code}
-                      onClick={() => {
-                        fillyLanguage.selectLanguage(option.code);
-                        setMicMenuOpen(false);
-                      }}
-                      className={cn(
-                        "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs",
-                        selected
-                          ? "bg-primary-50 font-medium text-primary-700"
-                          : "text-gray-600 hover:bg-gray-50",
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm border",
-                          selected
-                            ? "border-primary-600 bg-primary-600"
-                            : "border-gray-300 bg-white",
-                        )}
-                      >
-                        {selected && (
-                          <Check className="h-2.5 w-2.5 text-white" />
-                        )}
-                      </span>
-                      <span className="truncate">{t(option.labelKey)}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <FillySettingsMenu
+              mic={mic}
+              language={fillyLanguage}
+              historyOpen={historyOpen}
+              historyPanel={historyPanel}
+              historyCount={history.sessions.length}
+              onOpenHistory={() => setHistoryOpen(true)}
+              onClose={() => setMicMenuOpen(false)}
+              onUploadAudio={() => audioFileInputRef.current?.click()}
+            />
           )}
           <button
             onClick={() => setMicMenuOpen((open) => !open)}
@@ -1201,15 +1055,6 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
             className="hidden"
             onChange={handleAudioFileSelected}
           />
-          <button
-            onClick={() => audioFileInputRef.current?.click()}
-            disabled={filly.isStarting}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-gray-500 shadow-lg transition-colors hover:bg-gray-50 disabled:opacity-60"
-            title={t("upload_audio")}
-            aria-label={t("upload_audio")}
-          >
-            <Upload className="h-4 w-4" />
-          </button>
           <button
             onClick={handleStart}
             disabled={filly.isStarting}
@@ -1845,7 +1690,7 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
               onChange={(e) => setDraftTranscript(e.target.value)}
               rows={10}
               autoFocus
-              className="m-4 min-w-0 resize-y rounded-md border border-gray-200 p-3 text-sm leading-relaxed text-gray-700 ring-primary-400 focus:border-primary-400 focus:outline-hidden"
+              className="m-4 min-w-0 resize-y rounded-md border border-gray-200 p-3 text-base md:text-sm leading-relaxed text-gray-700 ring-primary-400 focus:border-primary-400 focus:outline-hidden"
             />
             <div className="flex justify-end gap-2 border-t border-gray-100 px-4 py-3">
               <button
