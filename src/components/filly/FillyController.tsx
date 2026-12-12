@@ -1690,7 +1690,7 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
               onChange={(e) => setDraftTranscript(e.target.value)}
               rows={10}
               autoFocus
-              className="m-4 min-w-0 resize-y rounded-md border border-gray-200 p-3 text-sm leading-relaxed text-gray-700 ring-primary-400 focus:border-primary-400 focus:outline-hidden"
+              className="m-4 min-w-0 resize-y rounded-md border border-gray-200 p-3 text-base md:text-sm leading-relaxed text-gray-700 ring-primary-400 focus:border-primary-400 focus:outline-hidden"
             />
             <div className="flex justify-end gap-2 border-t border-gray-100 px-4 py-3">
               <button
