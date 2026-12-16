@@ -32,7 +32,7 @@ import {
   loadStoredFabOffset,
   resolveCurrentUserId,
 } from "@/lib/fab-position";
-import { readPluginConfig } from "@/lib/plugin-config";
+import { readFillyHat, readPluginConfig } from "@/lib/plugin-config";
 import {
   type FieldFill,
   buildSetResponseInput,
@@ -45,6 +45,7 @@ import type {
   ScribeInvoke,
 } from "@/lib/types/filly";
 import { cn } from "@/lib/utils";
+import { ensureXmasPanelTheme } from "@/lib/xmas-theme";
 
 import { Button } from "@/components/ui/button";
 
@@ -449,8 +450,16 @@ function useDraggableFab(mascotEnabled: boolean) {
 }
 
 export function FillyController(props: FillyControllerProps) {
+  const xmas = Boolean(readFillyHat());
+  useEffect(() => {
+    if (xmas) ensureXmasPanelTheme();
+  }, [xmas]);
+
   return (
-    <div className="care-filly-fe-container">
+    <div
+      className="care-filly-fe-container"
+      data-filly-theme={xmas ? "xmas" : undefined}
+    >
       <FillyControllerInner {...props} />
     </div>
   );
