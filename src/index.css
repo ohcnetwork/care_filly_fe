@@ -76,6 +76,27 @@
   transition: background-color 0.3s ease;
 }
 
+/* Same pulse in amber — for fields that were filled but need the clinician */
+@keyframes filly-field-pulse-warning {
+  0%,
+  100% {
+    background-color: rgba(245, 158, 11, 0.06);
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.35);
+  }
+  50% {
+    background-color: rgba(245, 158, 11, 0.14);
+    box-shadow: 0 0 0 6px rgba(245, 158, 11, 0);
+  }
+}
+
+.filly-highlight-warning {
+  animation: filly-field-pulse-warning 0.75s ease-in-out 3;
+  border-radius: 0.5rem;
+  outline: 2px solid rgba(245, 158, 11, 0.55);
+  outline-offset: 2px;
+  transition: background-color 0.3s ease;
+}
+
 /* ───────────────────────────────────────────────────────────
    AI Filly — floating panel motion system
    ─────────────────────────────────────────────────────────── */

@@ -112,6 +112,8 @@ export interface FieldFill {
    *  unresolvable structured lookup) — shown instead of a value so it's
    *  never silently dropped with no explanation. */
   error?: string;
+  /** `error` is a note on a field that was still filled — not a failure. */
+  warning?: boolean;
 }
 
 export interface SetResponseInput {
@@ -587,6 +589,7 @@ export async function collectFieldsToFill(
         matchedValue: null,
         matchedNote: null,
         error: errors.join("; "),
+        warning: true,
       });
     }
 

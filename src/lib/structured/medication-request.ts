@@ -344,6 +344,24 @@ export async function deserializeMedicationRequests(
           buildDosageInstruction(row, phase, shared),
         );
 
+        // The row is still filled; the prescriber completes what was not said.
+        const missing = [
+          phases.some(
+            (phase) =>
+              !asNeededFor &&
+              !resolveDosageFrequency(phase.dosage_frequency).timingOption,
+          ) && "frequency",
+          phases.some((phase) => {
+            const rate = phase.dosage_dose_and_rate;
+            return rate?.dose_quantity?.value == null && !rate?.dose_range;
+          }) && "dose",
+        ].filter(Boolean);
+        if (missing.length) {
+          errors.push(
+            `Add the ${missing.join(" and ")} for "${names[0] ?? "the medication"}" — not mentioned.`,
+          );
+        }
+
         return {
           status: "active",
           intent:
