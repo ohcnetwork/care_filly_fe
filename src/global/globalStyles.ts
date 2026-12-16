@@ -7,6 +7,20 @@ import { FLOATING_FILLY_PX } from "@/lib/filly-scene";
 export const GLOBAL_FILLY_ATTR = "data-care-filly-global";
 export const GIFT_LAYER_ATTR = "data-care-filly-gifts";
 
+/**
+ * Page-wide mitten cursor while playing with gifts, set on <html>: "open"
+ * lingers a moment after touching a gift, "grab" while one is held.
+ */
+export const GIFT_CURSOR_ATTR = "data-filly-gift-cursor";
+
+const MITTEN_CUFF = `<rect x='9' y='23' width='14' height='6' rx='3' fill='#fff' stroke='#9ca3af' stroke-width='1.2'/>`;
+const OPEN_MITTEN = `<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'><path d='M11 23V9a5 5 0 0 1 10 0v6l2.4-2.5a2.6 2.6 0 0 1 3.8 3.6L21 23z' fill='#d42a2a' stroke='#7f1d1d' stroke-width='1.5' stroke-linejoin='round'/>${MITTEN_CUFF}</svg>`;
+const CLOSED_MITTEN = `<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'><path d='M10 23v-8a6 6 0 0 1 12 0v8z' fill='#d42a2a' stroke='#7f1d1d' stroke-width='1.5' stroke-linejoin='round'/><path d='M11 17c2.5 1.5 5 1.5 7.5-.5' fill='none' stroke='#7f1d1d' stroke-width='1.4' stroke-linecap='round'/>${MITTEN_CUFF}</svg>`;
+
+function cursor(svg: string, fallback: string) {
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 16 8, ${fallback}`;
+}
+
 export const GLOBAL_FILLY_CSS = `
 [${GLOBAL_FILLY_ATTR}] {
   position: fixed;
@@ -37,7 +51,7 @@ export const GLOBAL_FILLY_CSS = `
   width: 28px;
   height: 28px;
   border-radius: 5px;
-  cursor: grab;
+  cursor: ${cursor(OPEN_MITTEN, "grab")};
   pointer-events: auto;
   touch-action: none;
   background:
@@ -59,6 +73,14 @@ export const GLOBAL_FILLY_CSS = `
 [${GIFT_LAYER_ATTR}] .gf-gift::before { left: 2px; transform: rotate(-20deg); }
 [${GIFT_LAYER_ATTR}] .gf-gift::after { right: 2px; transform: scaleX(-1) rotate(-20deg); }
 [${GIFT_LAYER_ATTR}] .gf-gift:hover { filter: brightness(1.1); }
+html[${GIFT_CURSOR_ATTR}="open"],
+html[${GIFT_CURSOR_ATTR}="open"] *:not(input, textarea, [contenteditable]) {
+  cursor: ${cursor(OPEN_MITTEN, "grab")} !important;
+}
+html[${GIFT_CURSOR_ATTR}="grab"],
+html[${GIFT_CURSOR_ATTR}="grab"] * {
+  cursor: ${cursor(CLOSED_MITTEN, "grabbing")} !important;
+}
 
 [${GLOBAL_FILLY_ATTR}] .gf-avatar {
   position: relative;

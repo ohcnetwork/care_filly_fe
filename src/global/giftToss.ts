@@ -7,7 +7,7 @@
  * Gifts live in their own fixed layer on <body>: Filly's root is moved with a
  * CSS transform, which would make it the containing block for fixed children.
  */
-import { GIFT_LAYER_ATTR } from "@/global/globalStyles";
+import { GIFT_CURSOR_ATTR, GIFT_LAYER_ATTR } from "@/global/globalStyles";
 
 const GIFT_SIZE = 28;
 const GRAVITY = 1500; // px / s²
@@ -22,6 +22,8 @@ const PUSH_SPEED = 0.1;
 const PUSH_GAIN = 900;
 const PUSH_HOP = 160;
 const MAX_SPEED = 2200; // px / s
+/** How long the mitten cursor stays after the last touch of a gift. */
+const MITTEN_LINGER_MS = 3000;
 /** Ground friction (per second, exponential) and bounce energy kept. */
 const FRICTION = 5;
 const BOUNCE = 0.35;
@@ -86,12 +88,30 @@ export function createGiftLayer(): GiftLayer {
     return id;
   };
 
+  // ── mitten cursor ─────────────────────────────────────────────────────────
+  const root = document.documentElement;
+  let mittenTimer: ReturnType<typeof setTimeout> | null = null;
+  const holding = () => [...gifts.values()].some((g) => g.held);
+  const dropMitten = () => {
+    if (mittenTimer) clearTimeout(mittenTimer);
+    mittenTimer = null;
+    root.removeAttribute(GIFT_CURSOR_ATTR);
+  };
+  const touchMitten = () => {
+    if (!holding()) root.setAttribute(GIFT_CURSOR_ATTR, "open");
+    if (mittenTimer) clearTimeout(mittenTimer);
+    mittenTimer = setTimeout(() => {
+      if (!holding()) dropMitten();
+    }, MITTEN_LINGER_MS);
+  };
+
   const place = (g: Gift) => {
     g.el.style.transform = `translate(${g.x}px, ${g.y}px) rotate(${g.angle}deg)`;
   };
 
   const fadeOut = (g: Gift) => {
     gifts.delete(g.el);
+    g.el.style.pointerEvents = "none";
     g.el
       .animate(
         [
@@ -215,6 +235,7 @@ export function createGiftLayer(): GiftLayer {
         ) <
         GIFT_SIZE * 0.75;
       if (!near) continue;
+      touchMitten();
       goLive(g);
       g.lastPush = e.timeStamp;
       g.vx = clampSpeed(pointer.vx * PUSH_GAIN);
@@ -235,7 +256,7 @@ export function createGiftLayer(): GiftLayer {
 
   const makePlayable = (g: Gift) => {
     g.el.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || !gifts.has(g.el)) return;
       goLive(g);
       g.held = {
         id: e.pointerId,
@@ -245,6 +266,7 @@ export function createGiftLayer(): GiftLayer {
         y: e.clientY,
       };
       g.dragged = false;
+      root.setAttribute(GIFT_CURSOR_ATTR, "grab");
       restartFade(g);
       wakeLoop();
       g.el.setPointerCapture(e.pointerId);
@@ -252,6 +274,8 @@ export function createGiftLayer(): GiftLayer {
     const release = (e: PointerEvent) => {
       if (g.held?.id !== e.pointerId) return;
       g.held = null;
+      if (!gifts.has(g.el)) return;
+      touchMitten();
       // Throw with the pointer's speed, unless it had stopped before release.
       if (g.dragged && e.timeStamp - pointer.t < 100) {
         g.vx = clampSpeed(pointer.vx * 1000);
@@ -262,6 +286,7 @@ export function createGiftLayer(): GiftLayer {
     g.el.addEventListener("pointerup", release);
     g.el.addEventListener("pointercancel", release);
     g.el.addEventListener("lostpointercapture", release);
+    g.el.addEventListener("pointerenter", touchMitten);
   };
 
   const tossOne = (from: DOMRect, index: number) => {
@@ -339,6 +364,7 @@ export function createGiftLayer(): GiftLayer {
       return tossed;
     },
     clear() {
+      dropMitten();
       cancelAnimationFrame(frame);
       frame = 0;
       for (const id of timers) clearTimeout(id);
@@ -347,6 +373,7 @@ export function createGiftLayer(): GiftLayer {
       layer.replaceChildren();
     },
     destroy() {
+      dropMitten();
       cancelAnimationFrame(frame);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("resize", onResize);
