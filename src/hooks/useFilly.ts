@@ -11,9 +11,17 @@ import {
   ensureFillyBackendAvailable,
   pollMedispeakResult,
   retryMedispeakSession,
-  uploadMedispeakSegment,
 } from "@/lib/medispeak-api";
 import { resolvePreferredMicDeviceId } from "@/lib/mic-preference";
+import { resolveHistoryUserId } from "@/lib/recording-history";
+import {
+  createSessionRecord,
+  enforceHistoryLimits,
+  finalizeSession,
+  purgeExpired,
+  readSessionSegments,
+} from "@/lib/segment-store";
+import { SegmentUploader } from "@/lib/segment-uploader";
 import { getFacilityIdFromUrl } from "@/lib/structured/care-api";
 import {
   type FormField,
@@ -74,6 +82,10 @@ function describeRetryError(err: unknown): string {
   return err instanceof Error ? err.message : "Failed to retry";
 }
 
+function describeUndelivered(count: number): string {
+  return `${count} audio segment${count > 1 ? "s" : ""} could not be uploaded, so part of the recording may be missing from the transcript.`;
+}
+
 /** Segment transcription runs async server-side; re-committing retries
  * exactly the still-pending segments, so this failure alone is recoverable. */
 function isRecommittableFailure(data: MedispeakResult): boolean {
@@ -114,6 +126,11 @@ interface UseFillyReturn {
   duration: number;
   result: FillyResult | null;
   error: string | null;
+  /** Uploads a session from local history again and fills the open form from it. */
+  processStoredSession: (
+    sessionId: string,
+    options?: StartOptions,
+  ) => Promise<void>;
   startRecording: (options?: StartOptions) => Promise<void>;
   pauseRecording: () => void;
   resumeRecording: () => void;
@@ -142,7 +159,8 @@ export function useFilly({
   const recorderRef = useRef<VadRecorder | null>(null);
   const medispeakHandleRef = useRef<MedispeakSessionHandle | null>(null);
   const segmentSeqRef = useRef(0);
-  const pendingUploadsRef = useRef<Promise<void>[]>([]);
+  const uploaderRef = useRef<SegmentUploader | null>(null);
+  const historyUserRef = useRef("anonymous");
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const startTimeRef = useRef<number>(0);
@@ -199,20 +217,14 @@ export function useFilly({
       if (timerRef.current) clearInterval(timerRef.current);
       recorderRef.current?.cancel();
       recorderRef.current = null;
+      uploaderRef.current?.close();
     };
   }, []);
 
   // ── chunk uploads ────────────────────────────────────────────────────────
 
   const enqueueSegment = useCallback((wav: Blob) => {
-    const handle = medispeakHandleRef.current;
-    if (!handle) return;
-    const seq = segmentSeqRef.current++;
-    const upload = uploadMedispeakSegment(handle, seq, wav).catch((err) => {
-      // Non-fatal — a dropped utterance only loses a little transcript.
-      if (DEBUG) console.warn("[Filly] segment upload failed:", seq, err);
-    });
-    pendingUploadsRef.current.push(upload);
+    uploaderRef.current?.enqueue(segmentSeqRef.current++, wav);
   }, []);
 
   /**
@@ -309,21 +321,30 @@ export function useFilly({
       try {
         setError(null);
         setResult(null);
-        pendingUploadsRef.current = [];
+        uploaderRef.current?.close();
+        uploaderRef.current = null;
         accumulatedRef.current = 0;
         segmentSeqRef.current = 0;
         setDuration(0);
+        void purgeExpired();
 
         await ensureFillyBackendAvailable();
 
         const { facilityId, formFields, language } =
           await buildSessionExtras(options);
 
-        medispeakHandleRef.current = await createMedispeakSession({
+        const handle = await createMedispeakSession({
           facilityId,
           fields: buildFieldSpecs(formFields),
           language,
         });
+        medispeakHandleRef.current = handle;
+        historyUserRef.current = await resolveHistoryUserId();
+        void createSessionRecord(
+          handle.medispeakSessionId,
+          historyUserRef.current,
+        );
+        uploaderRef.current = new SegmentUploader(handle);
 
         const recorder = new VadRecorder({
           onSpeechChunk: enqueueSegment,
@@ -344,6 +365,8 @@ export function useFilly({
       } catch (err) {
         recorderRef.current?.cancel();
         recorderRef.current = null;
+        uploaderRef.current?.discard();
+        uploaderRef.current = null;
         const message = describeRecordingError(err);
         setError(message);
         updateStatus("failed");
@@ -386,10 +409,23 @@ export function useFilly({
       // stays live.
       await recorder.stop();
       recorderRef.current = null;
-      await Promise.allSettled(pendingUploadsRef.current);
-      pendingUploadsRef.current = [];
+      const uploader = uploaderRef.current;
+      const undelivered = (await uploader?.flush()) ?? 0;
+      uploader?.close();
+      uploaderRef.current = null;
+      if (segmentSeqRef.current === 0) {
+        // No speech was captured, so there is nothing worth keeping in history.
+        uploader?.discard();
+      } else {
+        await finalizeSession(
+          handle.medispeakSessionId,
+          undelivered > 0 ? "partial" : "uploaded",
+        );
+        void enforceHistoryLimits(historyUserRef.current);
+      }
 
       await commitAndFinish(handle);
+      if (undelivered > 0) setError(describeUndelivered(undelivered));
     } catch (err) {
       const message = describeStopError(err);
       setError(message);
@@ -402,7 +438,6 @@ export function useFilly({
     async (file: File, options?: StartOptions) => {
       setError(null);
       setResult(null);
-      pendingUploadsRef.current = [];
       segmentSeqRef.current = 0;
       accumulatedRef.current = 0;
       setDuration(0);
@@ -416,6 +451,8 @@ export function useFilly({
       }
 
       updateStatus("processing");
+      let uploader: SegmentUploader | null = null;
+      let kept = false;
       try {
         await ensureFillyBackendAvailable();
 
@@ -428,36 +465,38 @@ export function useFilly({
           language,
         });
         medispeakHandleRef.current = handle;
+        const userId = await resolveHistoryUserId();
+        void createSessionRecord(handle.medispeakSessionId, userId);
+        uploader = new SegmentUploader(handle);
 
-        // Bounded parallelism so a long file isn't held in memory as one
-        // burst of simultaneous uploads.
-        const inFlight = new Set<Promise<void>>();
         let total = 0;
-        let failed = 0;
         for await (const wav of segmentAudioFile(file)) {
-          const seq = segmentSeqRef.current++;
+          uploader.enqueue(segmentSeqRef.current++, wav);
           total++;
-          const upload: Promise<void> = uploadMedispeakSegment(handle, seq, wav)
-            .catch((err) => {
-              failed++;
-              if (DEBUG)
-                console.warn("[Filly] segment upload failed:", seq, err);
-            })
-            .finally(() => inFlight.delete(upload));
-          inFlight.add(upload);
-          if (inFlight.size >= UPLOAD_CONCURRENCY) await Promise.race(inFlight);
+          // Bounded parallelism so a long file isn't held in memory as one
+          // burst of simultaneous uploads.
+          await uploader.waitForCapacity(UPLOAD_CONCURRENCY);
         }
-        await Promise.allSettled(inFlight);
-
         if (total === 0) {
           throw new Error("No speech was detected in that audio file.");
         }
-        if (failed === total) {
+        const undelivered = await uploader.flush();
+        if (undelivered >= total) {
           throw new Error("Failed to upload the audio. Please try again.");
         }
+        uploader.close();
+        await finalizeSession(
+          handle.medispeakSessionId,
+          undelivered > 0 ? "partial" : "uploaded",
+        );
+        kept = true;
+        void enforceHistoryLimits(userId);
 
         await commitAndFinish(handle);
+        if (undelivered > 0) setError(describeUndelivered(undelivered));
       } catch (err) {
+        if (kept) uploader?.close();
+        else uploader?.discard();
         const message = describeStopError(err);
         setError(message);
         updateStatus("failed");
@@ -497,11 +536,55 @@ export function useFilly({
     [runRetry],
   );
 
+  const processStoredSession = useCallback(
+    async (sessionId: string, options?: StartOptions) => {
+      setError(null);
+      setResult(null);
+      setDuration(0);
+      updateStatus("processing");
+      try {
+        const wavs = await readSessionSegments(sessionId);
+        if (wavs.length === 0) {
+          throw new Error("This recording is no longer stored on this device.");
+        }
+        await ensureFillyBackendAvailable();
+        const { facilityId, formFields, language } =
+          await buildSessionExtras(options);
+        const handle = await createMedispeakSession({
+          facilityId,
+          fields: buildFieldSpecs(formFields),
+          language,
+        });
+        medispeakHandleRef.current = handle;
+
+        // A fresh Medispeak session, so the stored copy is already in history.
+        const uploader = new SegmentUploader(handle, false);
+        wavs.forEach((wav, seq) => uploader.enqueue(seq, wav));
+        const undelivered = await uploader.flush();
+        uploader.close();
+        if (undelivered > 0) {
+          throw new Error(
+            "Some audio could not be uploaded. Check your connection and try again.",
+          );
+        }
+        await finalizeSession(sessionId, "uploaded");
+        await commitAndFinish(handle);
+      } catch (err) {
+        const message = describeStopError(err);
+        setError(message);
+        updateStatus("failed");
+        onError?.(err instanceof Error ? err : new Error(message));
+      }
+    },
+    [buildSessionExtras, commitAndFinish, updateStatus, onError],
+  );
+
   const cancelRecording = useCallback(async () => {
     recorderRef.current?.cancel();
     recorderRef.current = null;
     medispeakHandleRef.current = null;
-    pendingUploadsRef.current = [];
+    uploaderRef.current?.discard();
+    uploaderRef.current = null;
     stopTimer();
     accumulatedRef.current = 0;
     setDuration(0);
@@ -509,11 +592,15 @@ export function useFilly({
   }, [stopTimer, updateStatus]);
 
   const reset = useCallback(async () => {
+    // Cut off mid-recording: the partial session is dropped from history.
+    if (recorderRef.current) {
+      uploaderRef.current?.discard();
+      uploaderRef.current = null;
+    }
     recorderRef.current?.cancel();
     recorderRef.current = null;
     medispeakHandleRef.current = null;
     segmentSeqRef.current = 0;
-    pendingUploadsRef.current = [];
     stopTimer();
     accumulatedRef.current = 0;
     setDuration(0);
@@ -530,6 +617,7 @@ export function useFilly({
     duration,
     result,
     error,
+    processStoredSession,
     startRecording,
     pauseRecording,
     resumeRecording,
