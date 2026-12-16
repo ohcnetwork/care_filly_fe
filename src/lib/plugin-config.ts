@@ -46,6 +46,11 @@ function readFrom(entry: PlugConfigMeta | undefined, key: string) {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+/** Seasonal headwear for Filly, from the `FILLY_HAT` config key. */
+export function readFillyHat(): "santa" | undefined {
+  return readPluginConfig("FILLY_HAT") === "santa" ? "santa" : undefined;
+}
+
 /** Look up one key from the host-supplied plugin config, if present. */
 export function readPluginConfig(key: string): string | undefined {
   if (typeof window === "undefined") return undefined;

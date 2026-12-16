@@ -22,6 +22,7 @@
  */
 import { useEffect, useRef } from "react";
 
+import { readFillyHat } from "@/lib/plugin-config";
 import type { FillyStatus } from "@/lib/types/filly";
 import { cn } from "@/lib/utils";
 
@@ -181,9 +182,17 @@ export function FillyAvatar({
       renderer.outputColorSpace = THREE.SRGBColorSpace;
 
       const scene = new THREE.Scene();
-      const camera = new THREE.PerspectiveCamera(mascot.CAMERA_FOV, 1, 0.1, 50);
+      const hat = readFillyHat();
+      const camera = new THREE.PerspectiveCamera(
+        hat ? mascot.SANTA_HAT_CAMERA.fov : mascot.CAMERA_FOV,
+        1,
+        0.1,
+        50,
+      );
       camera.position.set(...mascot.CAMERA_POSITION);
-      camera.lookAt(...mascot.CAMERA_TARGET);
+      camera.lookAt(
+        ...(hat ? mascot.SANTA_HAT_CAMERA.target : mascot.CAMERA_TARGET),
+      );
 
       const pmrem = new THREE.PMREMGenerator(renderer);
       const room = new RoomEnvironment();
@@ -195,7 +204,7 @@ export function FillyAvatar({
 
       addLights(THREE, scene);
 
-      const model = new mascot.FillyModel();
+      const model = new mascot.FillyModel({ hat });
       scene.add(model);
 
       const animator = new mascot.FillyAnimator();
