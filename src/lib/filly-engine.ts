@@ -133,6 +133,72 @@ function* capSegments(samples: Float32Array): Generator<Float32Array> {
   }
 }
 
+/** Mixes every channel of `buffer` down to a single mono track. */
+function toMono(buffer: AudioBuffer): Float32Array {
+  if (buffer.numberOfChannels === 1) return buffer.getChannelData(0);
+  const mono = new Float32Array(buffer.length);
+  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+    const data = buffer.getChannelData(ch);
+    for (let i = 0; i < data.length; i++)
+      mono[i] += data[i] / buffer.numberOfChannels;
+  }
+  return mono;
+}
+
+async function decodeAudioFile(file: File): Promise<AudioBuffer> {
+  const ctx = new AudioContext();
+  try {
+    return await ctx.decodeAudioData(await file.arrayBuffer());
+  } finally {
+    void ctx.close();
+  }
+}
+
+/**
+ * Decodes an uploaded audio file and segments it into speech utterances the
+ * same way live recording does, so each yielded WAV is a standalone chunk
+ * Medispeak can transcribe independently. Throws if the file can't be decoded.
+ */
+export async function* segmentAudioFile(
+  file: File,
+): AsyncGenerator<Blob, void, void> {
+  let buffer: AudioBuffer;
+  try {
+    buffer = await decodeAudioFile(file);
+  } catch {
+    throw new Error("This audio file could not be read. Try another file.");
+  }
+
+  const { NonRealTimeVAD, utils } = await loadVadModule();
+  // The legacy model uses 96 ms frames (vs 32 ms live), so frame counts are
+  // scaled down to keep the same pause/speech timings as VadRecorder.
+  const vad = await NonRealTimeVAD.new({
+    // Unlike AudioNodeVAD, NonRealTimeVAD has no asset-path option: without
+    // these it fetches the model and ort wasm from the host page's origin.
+    modelURL: `${VAD_ASSET_BASE}silero_vad_legacy.onnx`,
+    ortConfig: (ort) => {
+      ort.env.wasm.wasmPaths = VAD_ASSET_BASE;
+      ort.env.wasm.numThreads = 1;
+    },
+    redemptionFrames: 8,
+    minSpeechFrames: 3,
+    preSpeechPadFrames: 3,
+  });
+
+  // vad-web's NonRealTimeVAD never clears its event buffer between frames, so
+  // every finished utterance is re-yielded on each later frame. The audio
+  // array identity is stable per utterance, so skip ones already handled.
+  const seen = new WeakSet<Float32Array>();
+  for await (const { audio } of vad.run(toMono(buffer), buffer.sampleRate)) {
+    if (seen.has(audio)) continue;
+    seen.add(audio);
+    if (audio.length < MIN_UTTERANCE_SECONDS * VAD_SAMPLE_RATE) continue;
+    for (const segment of capSegments(audio)) {
+      yield new Blob([utils.encodeWAV(segment)], { type: "audio/wav" });
+    }
+  }
+}
+
 export interface VadRecorderCallbacks {
   /** A completed speech utterance, ready to upload as a chunk. */
   onSpeechChunk: (wav: Blob, index: number) => void;
