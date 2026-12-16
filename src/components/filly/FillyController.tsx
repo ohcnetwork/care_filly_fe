@@ -32,7 +32,8 @@ import {
   loadStoredFabOffset,
   resolveCurrentUserId,
 } from "@/lib/fab-position";
-import { readPluginConfig } from "@/lib/plugin-config";
+import { FLOATING_FILLY_PX } from "@/lib/filly-scene";
+import { readFillyHat, readPluginConfig } from "@/lib/plugin-config";
 import {
   type FieldFill,
   buildSetResponseInput,
@@ -55,6 +56,8 @@ import { useFillyLanguage } from "@/hooks/useFillyLanguage";
 import { useFillyPreference } from "@/hooks/useFillyPreference";
 import { useMicrophoneDevices } from "@/hooks/useMicrophoneDevices";
 import { useTranslation } from "@/hooks/useTranslation";
+
+import { markScribeShown } from "@/global/scribePresence";
 
 interface FillyControllerProps {
   actions?: ScribeActionDescriptor[];
@@ -447,7 +450,10 @@ function useDraggableFab(mascotEnabled: boolean) {
 
 export function FillyController(props: FillyControllerProps) {
   return (
-    <div className="care-filly-fe-container">
+    <div
+      className="care-filly-fe-container"
+      data-filly-theme={readFillyHat() === "santa" ? "xmas" : undefined}
+    >
       <FillyControllerInner {...props} />
     </div>
   );
@@ -907,6 +913,15 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
 
   useEffect(() => clearFillTimeouts, [clearFillTimeouts]);
 
+  // Hand the screen over from the global Filly while this one shows (or may,
+  // while the preference loads, so the two never flash in turn).
+  const scribeVisible =
+    filly.status !== "idle" || preference.isLoading || preference.enabled;
+  useEffect(
+    () => (scribeVisible ? markScribeShown() : undefined),
+    [scribeVisible],
+  );
+
   const duration = filly.duration;
   const mins = Math.floor(duration / 60);
   const secs = duration % 60;
@@ -1056,12 +1071,15 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
               className="hidden"
               onChange={handleAudioFileSelected}
             />
-            {/* same 64px slot as the recording/paused orb below, so the
-                character doesn't jump position or size once a session starts */}
-            <div className="relative flex h-16 w-16 items-center justify-center">
+            {/* same slot as the recording/paused orb below, so the character
+                doesn't jump position or size once a session starts */}
+            <div
+              className="relative flex items-center justify-center"
+              style={{ width: FLOATING_FILLY_PX, height: FLOATING_FILLY_PX }}
+            >
               <FillyAvatar
                 status="idle"
-                size={75}
+                size={FLOATING_FILLY_PX}
                 interactive={!filly.isStarting}
                 onClick={filly.isStarting ? undefined : handleStart}
                 wakeSignal={wakeSignal}
@@ -1300,7 +1318,11 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
               {t(PROCESSING_STEPS[processingStep])}
             </p>
             {MASCOT_ENABLED ? (
-              <FillyAvatar status="processing" size={75} interactive={false} />
+              <FillyAvatar
+                status="processing"
+                size={FLOATING_FILLY_PX}
+                interactive={false}
+              />
             ) : (
               <AiPulse />
             )}
@@ -1338,12 +1360,13 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
                 onMouseEnter={() => setStopHover(true)}
                 onMouseLeave={() => setStopHover(false)}
                 title={t("stop_and_process")}
-                className="relative flex h-16 w-16 items-center justify-center rounded-full transition-transform active:scale-95"
+                className="relative flex items-center justify-center rounded-full transition-transform active:scale-95"
+                style={{ width: FLOATING_FILLY_PX, height: FLOATING_FILLY_PX }}
               >
                 <FillyAvatar
                   status={stopHover ? "failed" : "recording"}
                   audioLevel={avgBarLevel}
-                  size={75}
+                  size={FLOATING_FILLY_PX}
                   interactive={false}
                 />
                 <span className="pointer-events-none absolute -right-1 -bottom-1 flex h-6 w-6 items-center justify-center rounded-full bg-red-400 shadow">
@@ -1412,11 +1435,12 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
                 onMouseEnter={() => setStopHover(true)}
                 onMouseLeave={() => setStopHover(false)}
                 title={t("stop_and_process")}
-                className="relative flex h-16 w-16 items-center justify-center rounded-full transition-transform active:scale-95"
+                className="relative flex items-center justify-center rounded-full transition-transform active:scale-95"
+                style={{ width: FLOATING_FILLY_PX, height: FLOATING_FILLY_PX }}
               >
                 <FillyAvatar
                   status={stopHover ? "failed" : "paused"}
-                  size={75}
+                  size={FLOATING_FILLY_PX}
                   interactive={false}
                 />
                 <span className="pointer-events-none absolute -right-1 -bottom-1 flex h-6 w-6 items-center justify-center rounded-full bg-red-400 shadow">

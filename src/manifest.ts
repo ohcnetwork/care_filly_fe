@@ -1,6 +1,7 @@
 import { Mic } from "lucide-react";
 import { createElement, lazy } from "react";
 
+import { bootGlobalFilly } from "./global/globalFilly";
 import routes from "./routes";
 
 const FillyController = lazy(
@@ -28,5 +29,7 @@ const manifest = {
   ],
   devices: [],
 } as const;
+
+bootGlobalFilly();
 
 export default manifest;

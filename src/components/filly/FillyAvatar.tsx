@@ -22,6 +22,12 @@
  */
 import { useEffect, useRef } from "react";
 
+import {
+  addLights,
+  createFillyCamera,
+  loadAvatarLibs,
+} from "@/lib/filly-scene";
+import { readFillyHat } from "@/lib/plugin-config";
 import type { FillyStatus } from "@/lib/types/filly";
 import { cn } from "@/lib/utils";
 
@@ -44,53 +50,11 @@ export interface FillyAvatarProps {
 }
 
 /** How long a click's "happy" bounce overrides the mapped status. */
-// Several avatars mount at once. Safari resolves a second `import()` of a
-// module that is still evaluating (these chunks use top-level await) too early,
-// surfacing as "Cannot access 'X' before initialization". Share one import.
-let avatarLibsPromise: ReturnType<typeof importAvatarLibs> | null = null;
-
-function importAvatarLibs() {
-  return Promise.all([
-    import("@ohcnetwork/care-filly-character"),
-    import("three"),
-    import("three/examples/jsm/environments/RoomEnvironment.js"),
-  ]);
-}
-
-function loadAvatarLibs() {
-  avatarLibsPromise ??= importAvatarLibs().catch((err) => {
-    avatarLibsPromise = null;
-    throw err;
-  });
-  return avatarLibsPromise;
-}
-
 const HAPPY_BOUNCE_MS = 1600;
 /** Idle with no click for this long → falls asleep. */
 const IDLE_SLEEP_MS = 5000;
 /** Dizzy keeps spinning for this long after being triggered. */
 const DIZZY_HOLD_MS = 1800;
-
-/** Mirrors the light rig baked into the package's own `<FillyScene>` (see
- *  `src/react/FillyScene.tsx` there) so the vanilla render matches it. */
-function addLights(
-  THREE: typeof import("three"),
-  scene: import("three").Scene,
-) {
-  scene.add(new THREE.HemisphereLight("#fffdf3", "#b0cba0", 0.9));
-  const key = new THREE.DirectionalLight("#fffdf5", 2.2);
-  key.position.set(-3.5, 5, 8);
-  scene.add(key);
-  const fillA = new THREE.DirectionalLight("#e7f1e7", 0.45);
-  fillA.position.set(3, 1, 4);
-  scene.add(fillA);
-  const fillB = new THREE.DirectionalLight("#e3f4cf", 0.4);
-  fillB.position.set(-1, -2, 5);
-  scene.add(fillB);
-  const rim = new THREE.DirectionalLight("#f8ffe8", 0.65);
-  rim.position.set(0, 3, -4);
-  scene.add(rim);
-}
 
 export function FillyAvatar({
   status,
@@ -181,9 +145,8 @@ export function FillyAvatar({
       renderer.outputColorSpace = THREE.SRGBColorSpace;
 
       const scene = new THREE.Scene();
-      const camera = new THREE.PerspectiveCamera(mascot.CAMERA_FOV, 1, 0.1, 50);
-      camera.position.set(...mascot.CAMERA_POSITION);
-      camera.lookAt(...mascot.CAMERA_TARGET);
+      const hat = readFillyHat();
+      const camera = createFillyCamera(mascot, THREE, hat);
 
       const pmrem = new THREE.PMREMGenerator(renderer);
       const room = new RoomEnvironment();
@@ -195,7 +158,7 @@ export function FillyAvatar({
 
       addLights(THREE, scene);
 
-      const model = new mascot.FillyModel();
+      const model = new mascot.FillyModel({ hat });
       scene.add(model);
 
       const animator = new mascot.FillyAnimator();
@@ -292,7 +255,7 @@ export function FillyAvatar({
         window.removeEventListener("pointermove", onPointerMove);
         scene.remove(model);
         model.dispose();
-        envRT.texture.dispose();
+        envRT.dispose();
         renderer.dispose();
       };
     });

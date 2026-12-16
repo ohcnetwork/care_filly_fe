@@ -43,7 +43,13 @@ const PLUGIN_ALIASES = ["care_filly_fe", "care-filly-fe"];
 
 function readFrom(entry: PlugConfigMeta | undefined, key: string) {
   const value = entry?.config?.[key];
+  if (typeof value === "boolean") return String(value);
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/** Seasonal headwear for every Filly, from the `FILLY_HAT` config key. */
+export function readFillyHat(): "santa" | undefined {
+  return readPluginConfig("FILLY_HAT") === "santa" ? "santa" : undefined;
 }
 
 /** Look up one key from the host-supplied plugin config, if present. */
