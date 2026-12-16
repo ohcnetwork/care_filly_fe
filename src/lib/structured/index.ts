@@ -8,6 +8,7 @@ import {
   deserializeTimeOfDeath,
 } from "./deserializers";
 import { deserializeMedicationRequests } from "./medication-request";
+import { deserializeProcedures } from "./procedure";
 import { deserializeServiceRequests } from "./service-request";
 import { formatDateQueryString } from "./time";
 import type { SupportedStructuredType } from "./types";
@@ -238,6 +239,22 @@ export const STRUCTURED_TEMPLATE_EXAMPLES: Record<
     time: "15:00",
     note: "Follow-up for hypertension",
   },
+  procedure: [
+    {
+      snomed_info: {
+        code: "",
+        display_names: ["Appendectomy", "Appendicectomy"],
+      },
+      status: "completed",
+      status_reason: null,
+      outcome: "successful",
+      occurrence_datetime: onsetExampleDate(365),
+      occurrence_string: null,
+      body_site: null,
+      reason: [{ code: "", display_names: ["Acute appendicitis"] }],
+      note: null,
+    },
+  ],
 };
 
 export const STRUCTURED_TEMPLATE_DESCRIPTIONS: Record<
@@ -260,6 +277,8 @@ export const STRUCTURED_TEMPLATE_DESCRIPTIONS: Record<
     "the exact date/time the clinician pronounced death, as a plain ISO datetime string (e.g. '2026-05-02T02:00:00'); only include if a death pronouncement was explicitly stated (e.g. 'died around 2 AM', 'time of death 14:20', 'died/dead on 24 may 2025'); leave this out entirely otherwise — never infer or guess a time",
   appointment:
     "a single follow-up/appointment booking request, as one object (not an array) — only include this if the clinician explicitly asked to schedule/book a follow-up or appointment, never infer one just because a review date was mentioned in passing; resource_name is who/what to book with, only if explicitly named (a person's name, e.g. 'Dr. Smith'; a location, e.g. 'X-ray room', 'OPD 3'; or a named clinical service, e.g. 'Physiotherapy') — omit entirely if they just say 'book a follow-up' with nothing named, it then defaults to whoever is running this consultation; resource_type must be set whenever resource_name is set — exactly one of practitioner (a person) | location (a room/ward/physical place) | healthcare_service (a named clinical service, not a person or place) — infer it from what kind of thing resource_name refers to, omit both together if nothing was named; date is the day requested (this IS a future date being scheduled, not a past onset — resolve relative phrases like 'next Tuesday', 'in two weeks', 'next month' against today) as YYYY-MM-DD; time is the requested time, as 24-hour HH:mm if a specific time was stated, or 'morning'/'afternoon'/'evening' if only a loose time of day was given — omit entirely if no time was mentioned at all; note is any free-text reason/instruction for the visit, if stated",
+  procedure:
+    "array of procedures ALREADY performed (or explicitly not done/stopped) on the patient — surgeries, interventions, biopsies, etc. in the past or just now; NOT investigations/tests to be ordered (those go under service_request) and NOT future plans; snomed_info required (code must always be left as an empty string — never guess or fabricate a SNOMED code, matching is done from display_names); status is exactly one of completed | not_done | stopped | unknown, default completed when it was performed; status_reason ({code: '', display_names: [...]}) only when status is not_done or stopped and a reason was given; outcome is exactly one of successful | partially_successful | unsuccessful, omit/null if not stated; occurrence_datetime is the date performed as YYYY-MM-DD (resolve relative phrases like 'last year', '3 months ago' against today, never a future date) — if the timing is too vague to compute a date (e.g. 'in childhood', 'as a teenager') leave it null and put the phrase in occurrence_string instead; never fabricate a date; body_site and reason are arrays of {code: '', display_names: [...]} — only when explicitly stated; note is any free-text comment about the procedure",
 };
 
 export async function deserializeStructuredData(
@@ -311,6 +330,8 @@ export async function deserializeStructuredData(
       return deserializeTimeOfDeath(raw, current as unknown[] | null);
     case "appointment":
       return deserializeAppointment(raw, current as unknown[] | null);
+    case "procedure":
+      return deserializeProcedures(raw, current as unknown[] | null);
     default:
       return { data: current, errors: [] };
   }

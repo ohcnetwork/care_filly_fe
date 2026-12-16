@@ -21,4 +21,10 @@ export function buildDateContext(now: Date = new Date()): string {
 
 /** Structured types whose extracted payload contains date fields. */
 export const DATE_BEARING_STRUCTURED_TYPES: ReadonlySet<SupportedStructuredType> =
-  new Set(["symptom", "diagnosis", "allergy_intolerance", "medication_statement"]);
+  new Set([
+    "symptom",
+    "diagnosis",
+    "allergy_intolerance",
+    "medication_statement",
+    "procedure",
+  ]);
