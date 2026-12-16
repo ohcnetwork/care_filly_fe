@@ -56,6 +56,8 @@ import { useFillyPreference } from "@/hooks/useFillyPreference";
 import { useMicrophoneDevices } from "@/hooks/useMicrophoneDevices";
 import { useTranslation } from "@/hooks/useTranslation";
 
+import { markScribeShown } from "@/global/scribePresence";
+
 interface FillyControllerProps {
   actions?: ScribeActionDescriptor[];
   invoke?: ScribeInvoke;
@@ -906,6 +908,15 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
   };
 
   useEffect(() => clearFillTimeouts, [clearFillTimeouts]);
+
+  // Hand the screen over from the global Filly while this one shows (or may,
+  // while the preference loads, so the two never flash in turn).
+  const scribeVisible =
+    filly.status !== "idle" || preference.isLoading || preference.enabled;
+  useEffect(
+    () => (scribeVisible ? markScribeShown() : undefined),
+    [scribeVisible],
+  );
 
   const duration = filly.duration;
   const mins = Math.floor(duration / 60);
