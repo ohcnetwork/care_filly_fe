@@ -1,7 +1,8 @@
 /**
- * Little wrapped gifts that Filly tosses onto the page. They arc out, bounce
- * where they land, wait a while to be clicked, then fade. Clicking one pops
- * it open with a short message.
+ * Little wrapped gifts that Filly tosses onto the page. They arc out, land,
+ * and can be played with: brushing the mouse into one shoves it along the
+ * ground, and pressing one lets you carry it and throw it. Untouched gifts
+ * fade after a while.
  *
  * Gifts live in their own fixed layer on <body>: Filly's root is moved with a
  * CSS transform, which would make it the containing block for fixed children.
@@ -13,7 +14,18 @@ const GRAVITY = 1500; // px / s²
 const MAX_GIFTS = 14;
 const REST_MS = 6000;
 const FADE_MS = 600;
-const NOTE_MS = 2600;
+const EDGE_PX = 4;
+/** How far a press has to travel before it counts as a drag, not a click. */
+const DRAG_PX = 6;
+/** Pointer speed (px/ms) needed to shove a gift, and how hard it is shoved. */
+const PUSH_SPEED = 0.1;
+const PUSH_GAIN = 900;
+const PUSH_HOP = 160;
+const MAX_SPEED = 2200; // px / s
+/** Ground friction (per second, exponential) and bounce energy kept. */
+const FRICTION = 5;
+const BOUNCE = 0.35;
+const WALL_BOUNCE = 0.6;
 const COLOURS = [
   ["#c62828", "#fde68a"],
   ["#15803d", "#fecaca"],
@@ -26,26 +38,44 @@ function rand(min: number, max: number) {
   return min + Math.random() * (max - min);
 }
 
+/** Where gifts come to rest: the bottom of the window. */
+function floorY() {
+  return window.innerHeight - GIFT_SIZE - 6;
+}
+
+function clampSpeed(v: number) {
+  return Math.max(-MAX_SPEED, Math.min(MAX_SPEED, v));
+}
+
+interface Gift {
+  el: HTMLDivElement;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  /** False while the toss animation still owns the transform. */
+  live: boolean;
+  held: { id: number; dx: number; dy: number; x: number; y: number } | null;
+  dragged: boolean;
+  lastPush: number;
+  fade: ReturnType<typeof setTimeout> | null;
+}
+
 export interface GiftLayer {
-  /** Toss `count` gifts from `from` (Filly's on-screen box). */
-  toss(from: DOMRect, count: number): void;
+  /** Toss up to `count` gifts from `from` (Filly's box); returns how many. */
+  toss(from: DOMRect, count: number): number;
   /** Remove every gift at once (e.g. when Filly hides). */
   clear(): void;
   destroy(): void;
 }
 
-/**
- * `noteFor` gives the text shown when a gift is opened; `label` names a gift
- * for screen readers.
- */
-export function createGiftLayer(
-  noteFor: () => string,
-  label: () => string,
-): GiftLayer {
+export function createGiftLayer(): GiftLayer {
   const layer = document.createElement("div");
   layer.setAttribute(GIFT_LAYER_ATTR, "");
   document.body.appendChild(layer);
 
+  const gifts = new Map<HTMLElement, Gift>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const later = (fn: () => void, ms: number) => {
     const id = setTimeout(() => {
@@ -53,65 +83,194 @@ export function createGiftLayer(
       fn();
     }, ms);
     timers.add(id);
+    return id;
   };
 
-  const remove = (gift: HTMLElement) => {
-    if (!gift.isConnected || gift.dataset.leaving) return;
-    gift.dataset.leaving = "1";
-    gift
+  const place = (g: Gift) => {
+    g.el.style.transform = `translate(${g.x}px, ${g.y}px) rotate(${g.angle}deg)`;
+  };
+
+  const fadeOut = (g: Gift) => {
+    gifts.delete(g.el);
+    g.el
       .animate(
         [
           { opacity: 1 },
-          { opacity: 0, transform: `${gift.style.transform} scale(0.6)` },
+          { opacity: 0, transform: `${g.el.style.transform} scale(0.6)` },
         ],
-        {
-          duration: FADE_MS,
-          easing: "ease-in",
-        },
+        { duration: FADE_MS, easing: "ease-in" },
       )
       .finished.then(
-        () => gift.remove(),
-        () => gift.remove(),
+        () => g.el.remove(),
+        () => g.el.remove(),
       );
   };
 
-  const open = (gift: HTMLElement) => {
-    if (gift.dataset.leaving) return;
-    gift.dataset.leaving = "1";
-    const rect = gift.getBoundingClientRect();
-    const note = document.createElement("div");
-    note.className = "gf-gift-note";
-    note.textContent = noteFor();
-    const centred = rect.left + rect.width / 2 - 110;
-    note.style.left = `${Math.max(8, Math.min(centred, window.innerWidth - 228))}px`;
-    note.style.top = `${Math.max(8, rect.top - 64)}px`;
-    layer.appendChild(note);
-    gift
-      .animate(
-        [
-          { transform: gift.style.transform, opacity: 1 },
-          {
-            transform: `${gift.style.transform} scale(1.6) rotate(18deg)`,
-            opacity: 0,
-          },
-        ],
-        { duration: 380, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
-      )
-      .finished.then(
-        () => gift.remove(),
-        () => gift.remove(),
-      );
-    later(() => note.remove(), NOTE_MS);
+  const restartFade = (g: Gift, extraMs = 0) => {
+    if (g.fade) {
+      clearTimeout(g.fade);
+      timers.delete(g.fade);
+    }
+    g.fade = later(() => {
+      if (g.held) restartFade(g);
+      else fadeOut(g);
+    }, REST_MS + extraMs);
+  };
+
+  /** Take the gift over from its toss animation, wherever it is right now. */
+  const goLive = (g: Gift) => {
+    if (g.live) return;
+    const at = new DOMMatrixReadOnly(getComputedStyle(g.el).transform);
+    for (const animation of g.el.getAnimations()) animation.cancel();
+    g.x = at.m41;
+    g.y = at.m42;
+    g.angle = (Math.atan2(at.m12, at.m11) * 180) / Math.PI;
+    g.vx = g.vy = 0;
+    g.live = true;
+  };
+
+  // ── physics loop: runs only while some gift is moving or held ────────────
+  let frame = 0;
+  let last = 0;
+
+  /** Advance one gift; returns whether it is still moving. */
+  const step = (g: Gift, dt: number): boolean => {
+    if (g.held) return true;
+    const maxX = window.innerWidth - GIFT_SIZE - EDGE_PX;
+    const ground = floorY();
+    g.vy += GRAVITY * dt;
+    g.x += g.vx * dt;
+    g.y += g.vy * dt;
+    if (g.x < EDGE_PX || g.x > maxX) {
+      g.x = Math.max(EDGE_PX, Math.min(maxX, g.x));
+      g.vx = -g.vx * WALL_BOUNCE;
+    }
+    if (g.y < EDGE_PX) {
+      g.y = EDGE_PX;
+      g.vy = Math.abs(g.vy) * WALL_BOUNCE;
+    }
+    const onGround = g.y >= ground;
+    if (onGround) {
+      g.y = ground;
+      g.vy = g.vy > 220 ? -g.vy * BOUNCE : 0;
+      g.vx *= Math.exp(-FRICTION * dt);
+    }
+    // Tumble with the motion; settle flat on a side once it slows down.
+    g.angle += g.vx * dt * 2;
+    const settled = onGround && g.vy === 0 && Math.abs(g.vx) < 12;
+    if (settled) {
+      g.vx = 0;
+      g.angle = Math.round(g.angle / 90) * 90;
+    }
+    return !settled;
+  };
+
+  const tick = (now: number) => {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    let moving = false;
+    for (const g of gifts.values()) {
+      if (!g.live) continue;
+      if (step(g, dt)) moving = true;
+      place(g);
+    }
+    frame = moving ? requestAnimationFrame(tick) : 0;
+  };
+
+  const wakeLoop = () => {
+    if (frame) return;
+    last = performance.now();
+    frame = requestAnimationFrame(tick);
+  };
+
+  // ── pointer: shove on contact, carry while held ──────────────────────────
+  const pointer = { x: 0, y: 0, t: 0, vx: 0, vy: 0 };
+
+  const onPointerMove = (e: PointerEvent) => {
+    const dt = e.timeStamp - pointer.t;
+    const fresh = dt > 0 && dt < 100;
+    pointer.vx = fresh ? (e.clientX - pointer.x) / dt : 0;
+    pointer.vy = fresh ? (e.clientY - pointer.y) / dt : 0;
+    pointer.x = e.clientX;
+    pointer.y = e.clientY;
+    pointer.t = e.timeStamp;
+    const speed = Math.hypot(pointer.vx, pointer.vy);
+
+    for (const g of gifts.values()) {
+      if (g.held?.id === e.pointerId) {
+        g.x = e.clientX - g.held.dx;
+        g.y = e.clientY - g.held.dy;
+        if (Math.hypot(e.clientX - g.held.x, e.clientY - g.held.y) > DRAG_PX)
+          g.dragged = true;
+        place(g);
+        continue;
+      }
+      if (g.held || speed < PUSH_SPEED || e.timeStamp - g.lastPush < 60)
+        continue;
+      const rect = g.el.getBoundingClientRect();
+      const near =
+        Math.hypot(
+          e.clientX - (rect.left + rect.width / 2),
+          e.clientY - (rect.top + rect.height / 2),
+        ) <
+        GIFT_SIZE * 0.75;
+      if (!near) continue;
+      goLive(g);
+      g.lastPush = e.timeStamp;
+      g.vx = clampSpeed(pointer.vx * PUSH_GAIN);
+      g.vy = Math.min(g.vy, clampSpeed(pointer.vy * PUSH_GAIN) - PUSH_HOP);
+      restartFade(g);
+      wakeLoop();
+    }
+  };
+  window.addEventListener("pointermove", onPointerMove, { passive: true });
+
+  // Resting gifts are outside the loop: wake them so they follow the floor
+  // and the side walls to the new window size.
+  const onResize = () => {
+    for (const g of gifts.values()) goLive(g);
+    wakeLoop();
+  };
+  window.addEventListener("resize", onResize);
+
+  const makePlayable = (g: Gift) => {
+    g.el.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      goLive(g);
+      g.held = {
+        id: e.pointerId,
+        dx: e.clientX - g.x,
+        dy: e.clientY - g.y,
+        x: e.clientX,
+        y: e.clientY,
+      };
+      g.dragged = false;
+      restartFade(g);
+      wakeLoop();
+      g.el.setPointerCapture(e.pointerId);
+    });
+    const release = (e: PointerEvent) => {
+      if (g.held?.id !== e.pointerId) return;
+      g.held = null;
+      // Throw with the pointer's speed, unless it had stopped before release.
+      if (g.dragged && e.timeStamp - pointer.t < 100) {
+        g.vx = clampSpeed(pointer.vx * 1000);
+        g.vy = clampSpeed(pointer.vy * 1000);
+      }
+      wakeLoop();
+    };
+    g.el.addEventListener("pointerup", release);
+    g.el.addEventListener("pointercancel", release);
+    g.el.addEventListener("lostpointercapture", release);
   };
 
   const tossOne = (from: DOMRect, index: number) => {
     const [box, ribbon] = COLOURS[Math.floor(Math.random() * COLOURS.length)];
-    const gift = document.createElement("button");
-    gift.type = "button";
-    gift.className = "gf-gift";
-    gift.setAttribute("aria-label", label());
-    gift.style.setProperty("--gf-box", box);
-    gift.style.setProperty("--gf-ribbon", ribbon);
+    const el = document.createElement("div");
+    el.className = "gf-gift";
+    el.setAttribute("aria-hidden", "true");
+    el.style.setProperty("--gf-box", box);
+    el.style.setProperty("--gf-ribbon", ribbon);
 
     // Start at Filly's hands, throw toward the roomier side of the screen.
     const x0 = from.left + from.width / 2 - GIFT_SIZE / 2;
@@ -120,13 +279,7 @@ export function createGiftLayer(
     const vx = (towardLeft ? -1 : 1) * rand(110, 340) + rand(-60, 60);
     const vy = -rand(420, 640);
     // Never above the throw point, or the landing equation has no solution.
-    const ground = Math.max(
-      y0,
-      Math.min(
-        window.innerHeight - GIFT_SIZE - 6,
-        from.bottom - GIFT_SIZE + rand(-6, 36),
-      ),
-    );
+    const ground = Math.max(y0, floorY());
     // Time to land: y0 + vy t + g t²/2 = ground.
     const a = GRAVITY / 2;
     const c = y0 - ground;
@@ -134,50 +287,72 @@ export function createGiftLayer(
     const spin = rand(-540, 540);
 
     const xAt = (t: number) =>
-      Math.min(Math.max(4, x0 + vx * t), window.innerWidth - GIFT_SIZE - 4);
+      Math.min(
+        Math.max(EDGE_PX, x0 + vx * t),
+        window.innerWidth - GIFT_SIZE - EDGE_PX,
+      );
     const frames: Keyframe[] = [];
     const steps = 18;
     for (let i = 0; i <= steps; i++) {
       const t = (tLand * i) / steps;
-      const x = xAt(t);
-      const y = y0 + vy * t + a * t * t;
       frames.push({
-        transform: `translate(${x}px, ${y}px) rotate(${(spin * i) / steps}deg)`,
+        transform: `translate(${xAt(t)}px, ${y0 + vy * t + a * t * t}px) rotate(${(spin * i) / steps}deg)`,
         offset: (i / steps) * 0.82,
       });
     }
-    const landX = xAt(tLand);
-    const restAngle = Math.round(spin / 90) * 90 + rand(-12, 12);
-    const rest = `translate(${landX}px, ${ground}px) rotate(${restAngle}deg)`;
+    const g: Gift = {
+      el,
+      x: xAt(tLand),
+      y: ground,
+      vx: 0,
+      vy: 0,
+      angle: Math.round(spin / 90) * 90 + rand(-12, 12),
+      live: false,
+      held: null,
+      dragged: false,
+      lastPush: 0,
+      fade: null,
+    };
     frames.push({
-      transform: `translate(${landX}px, ${ground - 14}px) rotate(${restAngle}deg)`,
+      transform: `translate(${g.x}px, ${ground - 14}px) rotate(${g.angle}deg)`,
       offset: 0.91,
     });
-    frames.push({ transform: rest, offset: 1 });
+    place(g);
+    frames.push({ transform: el.style.transform, offset: 1 });
 
-    gift.style.transform = rest;
-    gift.addEventListener("click", () => open(gift));
-    layer.appendChild(gift);
-    gift.animate(frames, {
+    gifts.set(el, g);
+    makePlayable(g);
+    layer.appendChild(el);
+    el.animate(frames, {
       duration: (tLand / 0.82) * 1000,
       delay: index * 120,
       easing: "linear",
       fill: "backwards",
     });
-    later(() => remove(gift), REST_MS + index * 120 + tLand * 1000);
+    restartFade(g, index * 120 + tLand * 1000);
   };
 
   return {
     toss(from, count) {
-      const room = MAX_GIFTS - layer.querySelectorAll(".gf-gift").length;
-      for (let i = 0; i < Math.min(count, room); i++) tossOne(from, i);
+      const tossed = Math.max(0, Math.min(count, MAX_GIFTS - gifts.size));
+      for (let i = 0; i < tossed; i++) tossOne(from, i);
+      return tossed;
     },
     clear() {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      for (const id of timers) clearTimeout(id);
+      timers.clear();
+      gifts.clear();
       layer.replaceChildren();
     },
     destroy() {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("resize", onResize);
       for (const id of timers) clearTimeout(id);
       timers.clear();
+      gifts.clear();
       layer.remove();
     },
   };

@@ -1,6 +1,6 @@
 /**
- * The global Filly: a floating, draggable mascot with a small chat bubble on
- * every signed-in staff page.
+ * The global Filly: a floating, draggable mascot on every signed-in staff
+ * page. It tosses gifts and then shares a fact about CARE in a speech bubble.
  *
  * care_fe has no plugin slot rendered on every page, and a second React root
  * can't be made from here: `react-dom/client` isn't shared by the host, and a
@@ -17,15 +17,20 @@ import {
   resolveCurrentUserId,
 } from "@/lib/fab-position";
 import {
+  FLOATING_FILLY_PX,
   addLights,
   createFillyCamera,
   loadAvatarLibs,
 } from "@/lib/filly-scene";
 import { readFillyHat, readPluginConfig } from "@/lib/plugin-config";
 
-import { answerKeyFor, giftNoteKey } from "@/global/cannedAnswers";
+import { type FillyLine, chatterLine, giftLine } from "@/global/fillyLines";
 import { createGiftLayer } from "@/global/giftToss";
-import { GLOBAL_FILLY_ATTR, GLOBAL_FILLY_CSS } from "@/global/globalStyles";
+import {
+  GLOBAL_FILLY_ATTR,
+  GLOBAL_FILLY_CSS,
+  XMAS_PANEL_CSS,
+} from "@/global/globalStyles";
 import { isScribeShown, subscribeScribeShown } from "@/global/scribePresence";
 
 type FillyState = import("@ohcnetwork/care-filly-character").FillyState;
@@ -47,8 +52,12 @@ const VIEWPORT_MARGIN_PX = 5;
 const DIZZY_SPEED = 1.0;
 const HAPPY_MS = 1600;
 const DIZZY_MS = 1800;
-const THINKING_MS = 700;
-const TALKING_MS = 2200;
+/** Filly speaks a moment after the gifts leave, for this long. */
+const SAY_DELAY_MS = 700;
+const SAY_MS = 5000;
+/** Without gifts, Filly shares a fact or a wish every 30–75 s. */
+const CHATTER_MIN_MS = 30_000;
+const CHATTER_MAX_MS = 75_000;
 const IDLE_SLEEP_MS = 8000;
 /** Every Nth click spins Filly round instead of a plain bounce. */
 const SPIN_EVERY_CLICKS = 5;
@@ -59,8 +68,6 @@ const SPIN_GIFTS = 5;
 const AUTO_TOSS_MIN_MS = 45_000;
 const AUTO_TOSS_MAX_MS = 90_000;
 const AUTO_GIFTS = 4;
-
-const CHAT_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
 
 function t(key: string): string {
   const i18n = getI18n();
@@ -96,6 +103,12 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+const LABEL_KEYS: Record<FillyLine["kind"], string> = {
+  fact: "did_you_know",
+  wish: "season_s_greetings",
+  gift: "special_delivery",
+};
+
 interface Override {
   state: FillyState | null;
   until: number;
@@ -105,70 +118,36 @@ interface Override {
 export function mountGlobalFilly(): () => void {
   const style = el("style");
   style.setAttribute(GLOBAL_FILLY_ATTR, "");
-  style.textContent = GLOBAL_FILLY_CSS;
+  style.textContent = GLOBAL_FILLY_CSS + XMAS_PANEL_CSS;
 
   const root = el("div");
   root.setAttribute(GLOBAL_FILLY_ATTR, "");
   root.hidden = true;
-
-  // ── chat bubble ──────────────────────────────────────────────────────────
-  const bubble = el("section", "gf-bubble");
-  bubble.hidden = true;
-  const head = el("div", "gf-head");
-  const title = el("span");
-  const close = el("button", "gf-close");
-  close.type = "button";
-  close.textContent = "×";
-  head.append(title, close);
-  const log = el("div", "gf-log");
-  log.setAttribute("role", "log");
-  log.setAttribute("aria-live", "polite");
-  const form = el("form", "gf-form");
-  const input = el("input", "gf-input");
-  input.type = "text";
-  input.maxLength = 300;
-  const send = el("button", "gf-send");
-  send.type = "submit";
-  send.disabled = true;
-  form.append(input, send);
-  bubble.append(head, log, form);
 
   // ── avatar ───────────────────────────────────────────────────────────────
   const avatar = el("div", "gf-avatar");
   const canvas = el("canvas");
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", "Filly");
-  const chatToggle = el("button", "gf-chat-toggle");
-  chatToggle.type = "button";
-  chatToggle.innerHTML = CHAT_ICON;
-  chatToggle.setAttribute("aria-expanded", "false");
-  avatar.append(canvas, chatToggle);
-  root.append(bubble, avatar);
+  avatar.append(canvas);
+  const speech = el("div", "gf-say");
+  speech.hidden = true;
+  const speechLabel = el("span", "gf-say-label");
+  const speechText = el("p", "gf-say-text");
+  speech.append(speechLabel, speechText);
+  root.append(speech, avatar);
 
   document.head.appendChild(style);
   document.body.appendChild(root);
 
-  // Plugin translations load after the manifest, so labels are (re)applied
-  // whenever Filly is shown and whenever the language changes.
-  const applyLabels = () => {
-    const ask = t("ask_filly");
-    bubble.setAttribute("aria-label", ask);
-    title.textContent = `\u{1F384} ${ask}`;
-    close.setAttribute("aria-label", t("close"));
-    input.placeholder = t("ask_me_anything");
-    input.setAttribute("aria-label", t("ask_me_anything"));
-    send.textContent = t("send");
-    chatToggle.setAttribute("aria-label", ask);
-  };
-  applyLabels();
-
   // ── behaviour state ──────────────────────────────────────────────────────
   let visible = false;
   let override: Override = { state: null, until: 0 };
-  let chatState: Override = { state: null, until: 0 };
+  let talking: Override = { state: null, until: 0 };
   let lastActivity = performance.now();
   let clicks = 0;
-  let turn = 0;
+  let chatter = Math.floor(Math.random() * 100);
+  let giftBatches = Math.floor(Math.random() * 100);
   let destroyed = false;
   const timers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -235,20 +214,50 @@ export function mountGlobalFilly(): () => void {
   };
 
   // ── gifts ────────────────────────────────────────────────────────────────
-  let giftsOpened = 0;
-  const gifts = createGiftLayer(
-    () => t(giftNoteKey(giftsOpened++)),
-    () => t("open_gift"),
-  );
+  const gifts = createGiftLayer();
   const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+  let hideSpeech: ReturnType<typeof setTimeout> | null = null;
+  const say = (line: FillyLine) => {
+    speech.dataset.kind = line.kind;
+    speechLabel.textContent = t(LABEL_KEYS[line.kind]);
+    speechText.textContent = t(line.key);
+    speech.hidden = false;
+    // Flip the bubble rather than move Filly when it would leave the screen.
+    delete speech.dataset.place;
+    delete speech.dataset.align;
+    const bubble = speech.getBoundingClientRect();
+    if (bubble.top < VIEWPORT_MARGIN_PX) speech.dataset.place = "below";
+    if (bubble.left < VIEWPORT_MARGIN_PX) speech.dataset.align = "left";
+    talking = { state: "talking", until: performance.now() + SAY_MS };
+    if (hideSpeech) clearTimeout(hideSpeech);
+    hideSpeech = setTimeout(() => {
+      speech.hidden = true;
+      hideSpeech = null;
+    }, SAY_MS);
+  };
+  const isSaying = (kind?: FillyLine["kind"]) =>
+    !speech.hidden && (!kind || speech.dataset.kind === kind);
   const tossGifts = (count: number) => {
     if (motion?.matches) return;
-    gifts.toss(avatar.getBoundingClientRect(), count);
+    if (gifts.toss(avatar.getBoundingClientRect(), count) === 0) return;
+    later(() => {
+      if (visible && !isSaying("gift")) say(giftLine(giftBatches++));
+    }, SAY_DELAY_MS);
+  };
+  const scheduleChatter = () => {
+    later(
+      () => {
+        if (visible && !document.hidden && !drag && !isSaying())
+          say(chatterLine(chatter++));
+        scheduleChatter();
+      },
+      CHATTER_MIN_MS + Math.random() * (CHATTER_MAX_MS - CHATTER_MIN_MS),
+    );
   };
   const scheduleAutoToss = () => {
     later(
       () => {
-        if (visible && !document.hidden && !drag && bubble.hidden) {
+        if (visible && !document.hidden && !drag) {
           react("happy", HAPPY_MS);
           tossGifts(AUTO_GIFTS);
         }
@@ -271,7 +280,7 @@ export function mountGlobalFilly(): () => void {
   } | null = null;
 
   const onPointerDown = (e: PointerEvent) => {
-    if (e.button !== 0 || chatToggle.contains(e.target as Node)) return;
+    if (e.button !== 0) return;
     drag = {
       id: e.pointerId,
       startX: e.clientX,
@@ -329,60 +338,6 @@ export function mountGlobalFilly(): () => void {
     avatar.removeAttribute("data-dragging");
   };
 
-  // ── chat ─────────────────────────────────────────────────────────────────
-  const addMessage = (from: "filly" | "user", text: string) => {
-    const msg = el("div", "gf-msg");
-    msg.dataset.from = from;
-    msg.textContent = text;
-    log.appendChild(msg);
-    log.scrollTop = log.scrollHeight;
-  };
-  const setChatOpen = (open: boolean) => {
-    bubble.hidden = !open;
-    chatToggle.setAttribute("aria-expanded", String(open));
-    if (open) {
-      if (!log.childElementCount) addMessage("filly", t(answerKeyFor("hi", 0)));
-      clampOffset();
-      input.focus();
-      react("happy", HAPPY_MS);
-    }
-  };
-  const onToggleChat = () => setChatOpen(bubble.hidden);
-  const onClose = () => {
-    setChatOpen(false);
-    chatToggle.focus();
-  };
-  const onInput = () => {
-    send.disabled = !input.value.trim();
-  };
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== "Escape") return;
-    // Keep the key from also closing a host dialog or sheet.
-    e.stopPropagation();
-    onClose();
-  };
-  const onSubmit = (e: SubmitEvent) => {
-    e.preventDefault();
-    const question = input.value.trim();
-    if (!question) return;
-    input.value = "";
-    send.disabled = true;
-    addMessage("user", question);
-    const typing = el("div", "gf-typing");
-    typing.textContent = "…";
-    log.appendChild(typing);
-    log.scrollTop = log.scrollHeight;
-    wake();
-    chatState = { state: "thinking", until: performance.now() + THINKING_MS };
-    const answer = t(answerKeyFor(question, turn));
-    turn += 1;
-    later(() => {
-      typing.remove();
-      addMessage("filly", answer);
-      chatState = { state: "talking", until: performance.now() + TALKING_MS };
-    }, THINKING_MS);
-  };
-
   // ── 3D render loop (started the first time Filly is shown) ───────────────
   let render: { start(): void; stop(): void; dispose(): void } | null = null;
   let renderLoading = false;
@@ -408,7 +363,7 @@ export function mountGlobalFilly(): () => void {
         renderer.setPixelRatio(
           Math.min(Math.max(window.devicePixelRatio || 1, 2), 3),
         );
-        renderer.setSize(96, 96, false);
+        renderer.setSize(FLOATING_FILLY_PX, FLOATING_FILLY_PX, false);
 
         const scene = new THREE.Scene();
         const hat = readFillyHat();
@@ -445,8 +400,7 @@ export function mountGlobalFilly(): () => void {
           last = now;
           let state: FillyState = "idle";
           if (override.state && now < override.until) state = override.state;
-          else if (chatState.state && now < chatState.until)
-            state = chatState.state;
+          else if (talking.state && now < talking.until) state = talking.state;
           else if (now - lastActivity > IDLE_SLEEP_MS) state = "sleepy";
           animator.setState(state);
           animator.update(dt);
@@ -494,11 +448,10 @@ export function mountGlobalFilly(): () => void {
       visible = next;
       root.hidden = !visible;
       if (visible) {
-        applyLabels();
         wake();
         clampOffset();
       } else {
-        setChatOpen(false);
+        speech.hidden = true;
         onPointerCancel();
         gifts.clear();
       }
@@ -516,25 +469,18 @@ export function mountGlobalFilly(): () => void {
   avatar.addEventListener("pointerup", onPointerUp);
   avatar.addEventListener("pointercancel", onPointerCancel);
   avatar.addEventListener("pointerenter", wake);
-  chatToggle.addEventListener("click", onToggleChat);
-  close.addEventListener("click", onClose);
-  input.addEventListener("input", onInput);
-  bubble.addEventListener("keydown", onKeyDown);
-  form.addEventListener("submit", onSubmit);
   window.addEventListener("storage", sync);
   window.addEventListener("popstate", sync);
   const onResize = () => {
     if (visible) clampOffset();
   };
   window.addEventListener("resize", onResize);
-  const i18n = getI18n();
-  i18n?.on("languageChanged", applyLabels);
-  i18n?.on("loaded", applyLabels);
   window.addEventListener(FAB_POSITION_RESET_EVENT, onPositionReset);
   document.addEventListener("visibilitychange", sync);
   const unsubscribeScribe = subscribeScribeShown(sync);
   const poll = setInterval(sync, VISIBILITY_POLL_MS);
   scheduleAutoToss();
+  scheduleChatter();
   sync();
 
   return () => {
@@ -542,12 +488,11 @@ export function mountGlobalFilly(): () => void {
     destroyed = true;
     clearInterval(poll);
     for (const id of timers) clearTimeout(id);
+    if (hideSpeech) clearTimeout(hideSpeech);
     unsubscribeScribe();
     window.removeEventListener("storage", sync);
     window.removeEventListener("popstate", sync);
     window.removeEventListener("resize", onResize);
-    i18n?.off("languageChanged", applyLabels);
-    i18n?.off("loaded", applyLabels);
     window.removeEventListener(FAB_POSITION_RESET_EVENT, onPositionReset);
     document.removeEventListener("visibilitychange", sync);
     render?.dispose();

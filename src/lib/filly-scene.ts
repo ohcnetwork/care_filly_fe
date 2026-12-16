@@ -2,6 +2,9 @@
  * Pieces of Filly's vanilla three.js scene shared by the scribe avatar
  * (FillyAvatar) and the global Filly.
  */
+/** Size (px) of the floating Filly, for both the scribe and the global one. */
+export const FLOATING_FILLY_PX = 88;
+
 // Several avatars mount at once. Safari resolves a second `import()` of a
 // module that is still evaluating (these chunks use top-level await) too early,
 // surfacing as "Cannot access 'X' before initialization". Share one import.
