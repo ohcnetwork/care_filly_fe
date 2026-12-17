@@ -215,6 +215,12 @@ function buildDosageInstruction(
     phase.dosage_duration,
     instructionText ?? row.note,
   );
+  const timingRepeat = frequency.timingOption?.timing.repeat;
+  const repeatWithoutTemplateBounds = timingRepeat
+    ? (({ bounds_duration: _templateBounds, ...repeat }) => repeat)(
+        timingRepeat,
+      )
+    : undefined;
 
   return {
     additional_instruction: shared.additionalInstruction
@@ -224,13 +230,19 @@ function buildDosageInstruction(
     timing: !shared.asNeededFor
       ? {
           ...frequency.timingOption?.timing,
-          repeat: {
-            ...frequency.timingOption?.timing.repeat,
-            bounds_duration: {
-              value: String(duration.value),
-              unit: duration.unit,
-            },
-          },
+          repeat: repeatWithoutTemplateBounds
+            ? {
+                ...repeatWithoutTemplateBounds,
+                ...(duration
+                  ? {
+                      bounds_duration: {
+                        value: String(duration.value),
+                        unit: duration.unit,
+                      },
+                    }
+                  : {}),
+              }
+            : undefined,
         }
       : undefined,
     as_needed_boolean: !!shared.asNeededFor,

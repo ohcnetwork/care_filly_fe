@@ -49,7 +49,7 @@ export interface MedicationTimingOption {
       frequency: number;
       period: string;
       period_unit: "d" | "h" | "wk" | "mo" | "a";
-      bounds_duration: { value: string; unit: "d" | "h" | "wk" | "mo" | "a" };
+      bounds_duration?: { value: string; unit: "d" | "h" | "wk" | "mo" | "a" };
     };
     code: Code;
   };
@@ -638,7 +638,7 @@ export function findTimingOption(
 export function parseDosageDuration(
   duration: { value?: number | string; unit?: string } | null | undefined,
   fallbackText?: string | null,
-): { value: number; unit: (typeof BOUNDS_DURATION_UNITS)[number] } {
+): { value: number; unit: (typeof BOUNDS_DURATION_UNITS)[number] } | null {
   if (duration?.value != null) {
     const value = Number(duration.value);
     if (Number.isFinite(value) && value > 0) {
@@ -673,7 +673,7 @@ export function parseDosageDuration(
     }
   }
 
-  return { value: 5, unit: "d" };
+  return null;
 }
 
 export function inferDefaultDosageUnit(
