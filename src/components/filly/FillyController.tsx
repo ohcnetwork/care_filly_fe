@@ -1,4 +1,7 @@
+import { useLocation, useRouter } from "@tanstack/react-router";
 import {
+  ArrowLeft,
+  ArrowRight,
   ArrowRightLeft,
   Check,
   CheckCircle2,
@@ -62,6 +65,13 @@ import { useTranslation } from "@/hooks/useTranslation";
 interface FillyControllerProps {
   actions?: ScribeActionDescriptor[];
   invoke?: ScribeInvoke;
+  /** Which mount of the form page `invoke` belongs to. */
+  instance?: number;
+  /** Patient / encounter the open form belongs to. */
+  subject?: string;
+  /** Path and query of the open form. */
+  url?: string;
+  onActiveChange?: (active: boolean) => void;
 }
 
 // Opt-out 3D mascot experience — on by default, replacing the plain
@@ -456,8 +466,18 @@ export function FillyController(props: FillyControllerProps) {
   );
 }
 
-function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
+function FillyControllerInner({
+  actions,
+  invoke,
+  instance,
+  subject,
+  url,
+  onActiveChange,
+}: FillyControllerProps) {
   const { t } = useTranslation();
+  // Routes within the app, so a recording in progress survives the jump.
+  const router = useRouter({ warn: false });
+  const pathname = useLocation({ select: (location) => location.pathname });
   const [expanded, setExpanded] = useState(false);
   const [transcriptMinimized, setTranscriptMinimized] = useState(false);
   const [editingTranscript, setEditingTranscript] = useState(false);
@@ -470,6 +490,17 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
   // reaches here even though Medispeak's raw output had something for it.
   const [appliedFields, setAppliedFields] = useState<FieldFill[]>([]);
   const [isResolvingFields, setIsResolvingFields] = useState(false);
+  // A result held back because the form it was recorded for is not open.
+  const [pendingResult, setPendingResult] = useState<FillyResult | null>(null);
+  const startedWithRef = useRef<{
+    instance?: number;
+    subject?: string;
+    url?: string;
+    /** Questionnaires that were open when the session started. */
+    formIds?: string[];
+  }>({});
+  // Questionnaires open right now, read while a result is waiting.
+  const [openFormIds, setOpenFormIds] = useState<string[] | null>(null);
 
   // The user's own filly opt-in from the profile page.
   const preference = useFillyPreference();
@@ -534,10 +565,20 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
   }, []);
 
   const applyResults = useCallback(
-    async (result: FillyResult) => {
-      if (!invoke || !actions?.length) return;
+    async (result: FillyResult, force = false) => {
       if (!result.structuredData) {
         console.warn("[Filly] No structured data to fill");
+        return;
+      }
+      // The form was closed or reopened since recording started. A reopened
+      // form may still be asking about a stored draft, so the clinician
+      // chooses when to fill it.
+      if (
+        !invoke ||
+        !actions?.length ||
+        (!force && startedWithRef.current.instance !== instance)
+      ) {
+        setPendingResult(result);
         return;
       }
       if (appliedRef.current) return;
@@ -627,8 +668,13 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
         setIsResolvingFields(false);
       }
     },
-    [actions, invoke, preference.fieldFillDelayMs],
+    [actions, invoke, instance, preference.fieldFillDelayMs],
   );
+
+  // `useFilly` keeps the callbacks from the render that stopped the
+  // recording, which may predate leaving the form.
+  const applyResultsRef = useRef(applyResults);
+  applyResultsRef.current = applyResults;
 
   // Writes a field held back by `needsConfirmation`, replacing the
   // question's existing answer — only fires on the clinician's own click.
@@ -740,7 +786,7 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
     },
     onResult: (result) => {
       console.log("[Filly] Result:", result);
-      void applyResults(result);
+      void applyResultsRef.current(result);
     },
     onError: (error) => {
       console.error("[Filly] Error:", error);
@@ -845,6 +891,19 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
 
   const resetResultUi = () => {
     clearFillTimeouts();
+    const origin: NonNullable<typeof startedWithRef.current> = {
+      instance,
+      subject,
+      url,
+    };
+    startedWithRef.current = origin;
+    void invoke?.("questionnaire.forms.list", {}).then((result) => {
+      if (!result.ok) return;
+      origin.formIds = ((result.data ?? []) as ScribeFormSummary[]).map(
+        (form) => form.questionnaire_id,
+      );
+    });
+    setPendingResult(null);
     appliedRef.current = false;
     setFilledCount(0);
     setAppliedFields([]);
@@ -905,6 +964,7 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
 
   const handleDismiss = async () => {
     clearFillTimeouts();
+    setPendingResult(null);
     await filly.reset();
     setExpanded(false);
     setTranscriptMinimized(false);
@@ -940,6 +1000,71 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
 
   useEffect(() => clearFillTimeouts, [clearFillTimeouts]);
 
+  // Lets the app-wide mount stay rendered while a session is in progress,
+  // even after the form page is gone.
+  useEffect(() => {
+    onActiveChange?.(filly.status !== "idle");
+  }, [filly.status, onActiveChange]);
+
+  useEffect(() => {
+    if (!pendingResult || !invoke) {
+      setOpenFormIds(null);
+      return;
+    }
+    let cancelled = false;
+    const read = async () => {
+      const result = await invoke("questionnaire.forms.list", {});
+      if (cancelled || !result.ok) return;
+      const ids = ((result.data ?? []) as ScribeFormSummary[]).map(
+        (form) => form.questionnaire_id,
+      );
+      setOpenFormIds((current) =>
+        current?.join() === ids.join() ? current : ids,
+      );
+    };
+    void read();
+    const timer = setInterval(read, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [pendingResult, invoke]);
+
+  // "ready" only for the patient, encounter and questionnaires the result
+  // was recorded for.
+  const startedFormIds = startedWithRef.current.formIds;
+  const sameForms =
+    !startedFormIds?.length ||
+    (openFormIds !== null &&
+      startedFormIds.every((id) => openFormIds.includes(id)));
+  const pendingState = !pendingResult
+    ? null
+    : !invoke || !actions?.length
+      ? "no_form"
+      : startedWithRef.current.subject !== subject || !sameForms
+        ? "other_form"
+        : "ready";
+
+  const noticeHasOpen = !!pendingState && pendingState !== "ready";
+  const formUrl = startedWithRef.current.url;
+  // Offered for the whole session, from anywhere except the form itself.
+  const canGoBack = !!router && !!formUrl && pathname !== formUrl.split("?")[0];
+  const goBackToForm = () => {
+    if (router && formUrl) void router.navigate({ href: formUrl });
+  };
+
+  const handleApplyPending = () => {
+    if (!pendingResult || pendingState !== "ready") return;
+    const result = pendingResult;
+    setPendingResult(null);
+    void applyResults(result, true);
+  };
+
+  // Back on the form the result was recorded for: fill it right away.
+  useEffect(() => {
+    if (pendingState === "ready") handleApplyPending();
+  }, [pendingState]);
+
   const duration = filly.duration;
   const mins = Math.floor(duration / 60);
   const secs = duration % 60;
@@ -951,8 +1076,9 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
   if (filly.status === "idle") {
     // Filly is only offered once the user has enabled it from their
     // profile page. Whether they may use it at all is enforced separately
-    // by the backend's can_use_filly permission check.
-    if (preference.isLoading || !preference.enabled) {
+    // by the backend's can_use_filly permission check. Without an open form
+    // there is nothing to fill, so the idle widget stays hidden.
+    if (preference.isLoading || !preference.enabled || !invoke) {
       return null;
     }
 
@@ -1109,6 +1235,30 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
         onDoubleClick={fabDrag.resetPosition}
       >
         <LongPressIndicator progress={fabDrag.longPressProgress} />
+        {canGoBack &&
+          (filly.status === "recording" || filly.status === "paused" ? (
+            <button
+              type="button"
+              onClick={goBackToForm}
+              title={t("filly_back_to_form")}
+              aria-label={t("filly_back_to_form")}
+              className="absolute right-full bottom-1 mr-1 flex items-center gap-1 rounded-full border border-primary-100 bg-primary-50 py-1 pr-2.5 pl-1.5 text-[11px] font-semibold text-primary-700 shadow-md transition-colors hover:bg-primary-100"
+            >
+              <ArrowLeft className="h-3 w-3" />
+              {t("filly_form")}
+            </button>
+          ) : (
+            !(showTranscript && !transcriptMinimized) && (
+              <button
+                type="button"
+                onClick={goBackToForm}
+                className="flex items-center gap-1 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-primary-700 shadow-lg hover:bg-primary-50"
+              >
+                <ArrowLeft className="h-3 w-3" />
+                {t("filly_back_to_form")}
+              </button>
+            )
+          ))}
         {/* Live transcript — collapsible, shown while processing/completed */}
         {showTranscript && !transcriptMinimized && (
           <div className="w-72 overflow-hidden rounded-2xl border border-gray-100 bg-white/95 shadow-xl backdrop-blur">
@@ -1135,6 +1285,16 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
             <p className="max-h-28 sm:max-h-[50vh] overflow-y-auto px-3 py-2.5 text-xs leading-relaxed text-gray-600">
               {transcript}
             </p>
+            {canGoBack && (
+              <button
+                type="button"
+                onClick={goBackToForm}
+                className="flex w-full items-center gap-1.5 border-t border-gray-100 px-3 py-2 text-xs font-semibold text-primary-700 transition-colors hover:bg-primary-50"
+              >
+                <ArrowLeft className="h-3 w-3" />
+                {t("filly_back_to_form")}
+              </button>
+            )}
           </div>
         )}
 
@@ -1521,7 +1681,27 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
               </div>
             )}
 
-            {filly.result?.structuredData && (
+            {noticeHasOpen && (
+              <div className="mb-3 rounded-lg bg-amber-50 px-2.5 py-2">
+                <p className="text-xs text-amber-800">
+                  {pendingState === "no_form"
+                    ? t("filly_open_form_to_fill")
+                    : t("filly_other_form_notice")}
+                </p>
+                {startedWithRef.current.url && (
+                  <button
+                    type="button"
+                    onClick={goBackToForm}
+                    className="mt-1.5 flex items-center gap-1 rounded-full bg-primary-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-primary-700"
+                  >
+                    <ArrowRight className="h-2.5 w-2.5" />
+                    {t("filly_open_form")}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {filly.result?.structuredData && !pendingState && (
               <div>
                 <span className="text-[10px] font-medium text-gray-400 uppercase">
                   {t("extracted_values")}
@@ -1659,7 +1839,17 @@ function FillyControllerInner({ actions, invoke }: FillyControllerProps) {
           </div>
 
           {/* Footer */}
-          <div className="border-t border-gray-100 px-3 py-2">
+          <div className="space-y-1.5 border-t border-gray-100 px-3 py-2">
+            {canGoBack && !noticeHasOpen && (
+              <button
+                type="button"
+                onClick={goBackToForm}
+                className="flex w-full items-center justify-center gap-1 rounded-md bg-primary-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-700"
+              >
+                <ArrowLeft className="h-3 w-3" />
+                {t("filly_back_to_form")}
+              </button>
+            )}
             <button
               onClick={handleDismiss}
               className="w-full rounded-md bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-200"
