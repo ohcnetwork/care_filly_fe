@@ -55,7 +55,7 @@ const FILLY_LANGUAGES: string[] = (
  * in the current context.") or browser-specific jargon. Map the well-known
  * mic-access failure cases to a message a clinician can actually act on.
  */
-function describeRecordingError(err: unknown): string {
+export function describeRecordingError(err: unknown): string {
   if (err instanceof DOMException) {
     switch (err.name) {
       case "NotAllowedError":
@@ -105,6 +105,10 @@ interface StartOptions {
   encounterId?: string;
   templateIds?: string[];
   language?: string[];
+  /** Overrides the facility read from the URL. */
+  facilityId?: string | null;
+  /** Set false for throwaway recordings, such as voice commands. */
+  keepHistory?: boolean;
 }
 
 interface UseFillyOptions {
@@ -161,6 +165,7 @@ export function useFilly({
   const segmentSeqRef = useRef(0);
   const uploaderRef = useRef<SegmentUploader | null>(null);
   const historyUserRef = useRef("anonymous");
+  const keepHistoryRef = useRef(true);
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const startTimeRef = useRef<number>(0);
@@ -235,7 +240,7 @@ export function useFilly({
    */
   const buildSessionExtras = useCallback(
     async (options?: StartOptions) => {
-      const facilityId = getFacilityIdFromUrl();
+      const facilityId = options?.facilityId ?? getFacilityIdFromUrl();
       let formFields: FormField[] = [];
       if (invoke) {
         const formsResult = await invoke("questionnaire.forms.list", {});
@@ -339,12 +344,18 @@ export function useFilly({
           language,
         });
         medispeakHandleRef.current = handle;
+        keepHistoryRef.current = options?.keepHistory ?? true;
         historyUserRef.current = await resolveHistoryUserId();
-        void createSessionRecord(
-          handle.medispeakSessionId,
-          historyUserRef.current,
+        if (keepHistoryRef.current) {
+          void createSessionRecord(
+            handle.medispeakSessionId,
+            historyUserRef.current,
+          );
+        }
+        uploaderRef.current = new SegmentUploader(
+          handle,
+          keepHistoryRef.current,
         );
-        uploaderRef.current = new SegmentUploader(handle);
 
         const recorder = new VadRecorder({
           onSpeechChunk: enqueueSegment,
@@ -416,7 +427,7 @@ export function useFilly({
       if (segmentSeqRef.current === 0) {
         // No speech was captured, so there is nothing worth keeping in history.
         uploader?.discard();
-      } else {
+      } else if (keepHistoryRef.current) {
         await finalizeSession(
           handle.medispeakSessionId,
           undelivered > 0 ? "partial" : "uploaded",

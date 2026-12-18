@@ -27,6 +27,7 @@ export type FieldFillDelayMs = 0 | 100 | 500;
 interface FillyPreference {
   enabled: boolean;
   field_fill_delay_ms: FieldFillDelayMs;
+  live_enabled: boolean;
 }
 
 function readFillyPreference(
@@ -48,11 +49,14 @@ interface CurrentUserResponse {
 interface UseFillyPreferenceReturn {
   enabled: boolean;
   fieldFillDelayMs: FieldFillDelayMs;
+  /** Live voice is on unless the user switched it off. */
+  liveEnabled: boolean;
   isLoading: boolean;
   error: string | null;
   isSaving: boolean;
   setEnabled: (enabled: boolean) => Promise<void>;
   setFieldFillDelayMs: (delay: FieldFillDelayMs) => Promise<void>;
+  setLiveEnabled: (enabled: boolean) => Promise<void>;
 }
 
 export function useFillyPreference(): UseFillyPreferenceReturn {
@@ -104,6 +108,7 @@ export function useFillyPreference(): UseFillyPreferenceReturn {
   return {
     enabled: Boolean(filly.enabled),
     fieldFillDelayMs: delay === 0 || delay === 100 ? delay : 500,
+    liveEnabled: filly.live_enabled !== false,
     isLoading,
     error: error instanceof Error ? error.message : null,
     isSaving: mutation.isPending,
@@ -112,6 +117,9 @@ export function useFillyPreference(): UseFillyPreferenceReturn {
     },
     setFieldFillDelayMs: async (delay: FieldFillDelayMs) => {
       await mutation.mutateAsync({ field_fill_delay_ms: delay });
+    },
+    setLiveEnabled: async (liveEnabled: boolean) => {
+      await mutation.mutateAsync({ live_enabled: liveEnabled });
     },
   };
 }

@@ -221,6 +221,103 @@ export interface RetryParams {
   transcript?: string;
 }
 
+export interface AgentScreenElement {
+  id: number;
+  role: string;
+  name: string;
+  value?: string;
+  /** Where on the page it sits (sidebar, header, main, dialog, popup). */
+  area?: string;
+  /** The placeholder of a field whose name says something else. */
+  hint?: string;
+  /** Already the active page, tab or selection. */
+  current?: boolean;
+}
+
+export interface AgentHistoryEntry {
+  command: string;
+  target?: number;
+  /** The element the step used; numbers change on every screen, names do not. */
+  name?: string;
+  text?: string;
+  result: string;
+}
+
+export interface AgentPlanRequest {
+  utterance: string;
+  /** Who the agent is and what the application is; Medispeak's prompt is generic. */
+  instructions?: string;
+  screen: { url: string; title: string; elements: AgentScreenElement[] };
+  history: AgentHistoryEntry[];
+}
+
+export interface AgentPlanStep {
+  command: string;
+  target?: number | null;
+  text?: string | null;
+}
+
+export interface AgentPlanResponse {
+  say?: string | null;
+  steps: AgentPlanStep[];
+  done: boolean;
+}
+
+/**
+ * Opens the Live voice WebSocket. A browser cannot set an Authorization header
+ * on a WebSocket, so the scoped token goes in the query; it is minted fresh
+ * because a handshake failure never says whether the token had expired.
+ */
+export async function openLiveSocket(
+  handle: MedispeakSessionHandle,
+): Promise<WebSocket> {
+  handle.token = await refreshToken(handle.sessionId);
+  const url = new URL(
+    `${requireMedispeakBase()}/scribe_sessions/${handle.medispeakSessionId}/live`,
+  );
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("token", handle.token);
+  return new WebSocket(url);
+}
+
+/** Transcribes one spoken command in a single request, with no commit or polling. */
+export async function transcribeCommand(
+  handle: MedispeakSessionHandle,
+  audio: Blob,
+): Promise<string> {
+  return withTokenRefresh(handle, async (token) => {
+    const form = new FormData();
+    form.append("audio", audio, "command.wav");
+    form.append("transcribe_only", "1");
+    const response = await medispeakFetch(
+      `/scribe_sessions/${handle.medispeakSessionId}/plan`,
+      token,
+      { method: "POST", body: form },
+    );
+    const data = await response.json();
+    return typeof data.transcript === "string" ? data.transcript : "";
+  });
+}
+
+/** One planning step: what the user wants and what is on screen -> next steps. */
+export async function planAgentStep(
+  handle: MedispeakSessionHandle,
+  body: AgentPlanRequest,
+): Promise<AgentPlanResponse> {
+  return withTokenRefresh(handle, async (token) => {
+    const response = await medispeakFetch(
+      `/scribe_sessions/${handle.medispeakSessionId}/plan`,
+      token,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    );
+    return response.json();
+  });
+}
+
 /**
  * Re-runs a finished session (POST .../retry). `scope: "structuring"` keeps
  * (or replaces, via `transcript`) the existing transcript and only re-fills

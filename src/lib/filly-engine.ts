@@ -204,7 +204,12 @@ export interface VadRecorderCallbacks {
   onSpeechChunk: (wav: Blob, index: number) => void;
   /** Non-fatal engine error (mic denied, VAD load failure, …). */
   onError?: (error: Error) => void;
+  /** True while the microphone request is still waiting, e.g. on the browser's permission prompt. */
+  onMicWait?: (waiting: boolean) => void;
 }
+
+/** A granted microphone opens well within this; longer means a prompt is up. */
+const MIC_PROMPT_DELAY_MS = 300;
 
 export class VadRecorder {
   private readonly callbacks: VadRecorderCallbacks;
@@ -225,16 +230,26 @@ export class VadRecorder {
     // mic permission prompt is open.
     const warmPromise = takeWarmVad();
 
-    const requestMic = (id?: string) =>
-      navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          ...(id ? { deviceId: { exact: id } } : {}),
-        },
-        video: false,
-      });
+    const requestMic = async (id?: string) => {
+      const waitTimer = setTimeout(
+        () => this.callbacks.onMicWait?.(true),
+        MIC_PROMPT_DELAY_MS,
+      );
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            ...(id ? { deviceId: { exact: id } } : {}),
+          },
+          video: false,
+        });
+      } finally {
+        clearTimeout(waitTimer);
+        this.callbacks.onMicWait?.(false);
+      }
+    };
 
     try {
       try {

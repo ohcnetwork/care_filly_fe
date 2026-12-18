@@ -95,6 +95,19 @@
   animation: filly-pop-in 0.28s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* Filly's arrow: the loader that fills before a click that changes records */
+@keyframes filly-countdown {
+  from {
+    stroke-dashoffset: 44;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.filly-countdown {
+  animation: filly-countdown linear forwards;
+}
+
 /* Slow rotating conic ring around the AI orb */
 @keyframes filly-spin {
   to {

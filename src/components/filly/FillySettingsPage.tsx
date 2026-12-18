@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 
 import FieldFillDelaySettings from "@/components/filly/FieldFillDelaySettings";
 import FillyProfileSection from "@/components/filly/FillyProfileSection";
+import LiveVoiceSettings from "@/components/filly/LiveVoiceSettings";
 
 import { useTranslation } from "@/hooks/useTranslation";
 
@@ -72,6 +73,7 @@ export default function FillySettingsPage() {
         </div>
       </section>
       <FieldFillDelaySettings />
+      <LiveVoiceSettings />
     </div>
   );
 }
