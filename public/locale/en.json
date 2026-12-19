@@ -121,7 +121,6 @@
   "microphone_permission_required": "Allow microphone access in your browser to choose a device.",
   "minimize": "Minimize",
   "minimize_transcript": "Minimize transcript",
-  "mute_filly": "Mute Filly's voice",
   "mute_microphone": "Mute microphone",
   "n_filled": "{{n}} filled",
   "new_value": "New value",
@@ -167,7 +166,6 @@
   "transcript": "Transcript",
   "type_a_command": "Type a command",
   "typing": "Typing",
-  "unmute_filly": "Unmute Filly's voice",
   "unmute_microphone": "Unmute microphone",
   "upload_audio": "Upload audio file",
   "view": "View"

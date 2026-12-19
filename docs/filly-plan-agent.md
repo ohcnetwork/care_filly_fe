@@ -99,6 +99,10 @@ The model can ask for missing details through `say` with `done: true` ("What is 
 
 Search results that need a choice appear as a numbered list on the page. The user can say "two" or click the entry.
 
+### 6. Notes on the screen
+
+Filly's answers are typed on the page itself, as in OpenAI's Skydive, instead of in a chat window. The note sits beside the control Filly last pointed at (or above Filly when there is none), types out letter by letter, goes away after a few seconds, and has an X to dismiss it. When the answer is about one control ("where can I search a patient?"), the planner sets `say_target` to that control's number, and Filly flies its arrow there and types the note beside it. Choices and suggestions that need a click stay in Filly's own bubble.
+
 ## What the server does
 
 The route is `POST /api/v2/scribe_sessions/:id/plan` (`Scribe::AgentPlanner` plus the `plan` action in `scribe_sessions_controller.rb`). It is a single synchronous call per round, authorized by the same short-lived session token the plugin already uses for other Medispeak calls.
@@ -151,7 +155,7 @@ The same rules as the live agent, because they live in the shared actions (`src/
 | --- | --- | --- |
 | Interaction | One command at a time, then a reply | Continuous conversation, can be interrupted |
 | Speed | Words: one request. Each model round: about 1.5 to 2 s | Answers about 1 to 2 s after the user stops speaking, and chains steps inside one conversation |
-| Voice reply | Text bubble only | Spoken and text |
+| Voice reply | Text bubble only | Text bubble only |
 | Fixed phrases | Run by rules with no model call | Always goes to the model |
 | Typed commands | Yes | No (typed commands use this path) |
 | Where audio goes | Medispeak, then the account's speech model | Medispeak, then Google Vertex |

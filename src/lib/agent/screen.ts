@@ -192,9 +192,34 @@ const isCurrent = (element: HTMLElement) =>
   (element.getAttribute("aria-current") ?? "false") !== "false" ||
   element.getAttribute("aria-selected") === "true";
 
+/** The text around a control, outside any control: what a card says about itself. */
+function surroundingText(element: HTMLElement, name: string): string {
+  let node = element.parentElement;
+  for (
+    let depth = 0;
+    node && depth < 8;
+    depth += 1, node = node.parentElement
+  ) {
+    if (node.matches("main, [role='main'], body")) return "";
+    const clone = node.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll(INTERACTIVE).forEach((control) => control.remove());
+    const text = (clone.textContent ?? "").replace(/\s+/g, " ").trim();
+    const sameName = Array.from(
+      node.querySelectorAll<HTMLElement>(INTERACTIVE),
+    ).filter((control) => accessibleName(control) === name).length;
+    if (sameName > 1) return "";
+    if (text.length >= 8) return text.slice(0, 160);
+  }
+  return "";
+}
+
 /** The screen as a model reads it. Password values are never included. */
 export function describeScreen() {
   const elements = observeScreen().slice(0, MAX_ELEMENTS);
+  const nameCount = new Map<string, number>();
+  for (const { name } of elements) {
+    nameCount.set(name, (nameCount.get(name) ?? 0) + 1);
+  }
   return {
     url: window.location.pathname,
     title: pageTitle(),
@@ -218,11 +243,15 @@ export function describeScreen() {
         field && field.placeholder && field.placeholder !== name
           ? clean(field.placeholder)
           : "";
+      // Controls repeated down a list (a card's buttons) are told apart by their card.
+      const within =
+        (nameCount.get(name) ?? 0) > 1 ? surroundingText(element, name) : "";
       return {
         id: index + 1,
         role,
         name,
         area: areaOf(element),
+        ...(within && { within }),
         ...((value || shown) && { value: value || shown }),
         ...(hint && { hint }),
         ...(isCurrent(element) && { current: true }),

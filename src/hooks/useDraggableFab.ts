@@ -20,6 +20,11 @@ const LONG_PRESS_RESET_MS = 2000;
 const LONG_PRESS_OPEN_MENU_MS = 1000;
 const DIZZY_DRAG_SPEED_THRESHOLD = 1.0;
 
+export interface FabPlace {
+  horizontal?: "left" | "center" | "right";
+  vertical?: "top" | "middle" | "bottom";
+}
+
 function clampRectToViewport(rect: {
   left: number;
   top: number;
@@ -159,6 +164,50 @@ export function useDraggableFab(mascotEnabled: boolean) {
     } catch {
       // ignore
     }
+  }, []);
+
+  /** Moves the widget to a side of the screen, as if it had been dragged there. */
+  const moveTo = useCallback((place: FabPlace) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    setOffset((current) => {
+      const margin = 24;
+      let left = rect.left;
+      let top = rect.top;
+      if (place.horizontal === "left") left = margin;
+      if (place.horizontal === "right") {
+        left = window.innerWidth - rect.width - margin;
+      }
+      if (place.horizontal === "center") {
+        left = (window.innerWidth - rect.width) / 2;
+      }
+      if (place.vertical === "top") top = margin;
+      if (place.vertical === "bottom") {
+        top = window.innerHeight - rect.height - margin;
+      }
+      if (place.vertical === "middle") {
+        top = (window.innerHeight - rect.height) / 2;
+      }
+      const clamped = clampRectToViewport({
+        left,
+        top,
+        width: rect.width,
+        height: rect.height,
+      });
+      const next = {
+        x: current.x + (clamped.left - rect.left),
+        y: current.y + (clamped.top - rect.top),
+      };
+      try {
+        localStorage.setItem(
+          fabPositionStorageKey(userIdRef.current),
+          JSON.stringify(next),
+        );
+      } catch {
+        // ignore storage errors (private mode, quota, etc.)
+      }
+      return next;
+    });
   }, []);
 
   const onPointerDown = useCallback(
@@ -344,5 +393,6 @@ export function useDraggableFab(mascotEnabled: boolean) {
     onPointerDown,
     onClickCapture,
     resetPosition,
+    moveTo,
   };
 }

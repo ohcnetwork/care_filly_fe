@@ -5,7 +5,7 @@ Filly is the assistant inside CARE. You talk to it, and it works the screen for 
 ## What the user sees
 
 1. The user clicks Filly (or its microphone) and speaks: "Open Ramesh Kumar's encounter", "Go to patients and search for Meera", "Click save".
-2. Filly answers out loud and in a small text bubble.
+2. Filly answers in a small text bubble. It does not speak back.
 3. A green arrow flies out of Filly to the button or field it is about to use, with a one-word label ("clicking", "typing", "opening"), then it acts.
 4. The conversation is continuous. There is no push-to-talk, and the user can talk over Filly to interrupt it.
 
@@ -26,9 +26,9 @@ Three parts:
 
 | Part | Where | Job |
 | --- | --- | --- |
-| Filly agent | `care_filly_fe` (a plugin loaded into care_fe) | Captures the mic, plays Filly's voice, shows the page to the model, and carries out the model's actions on the page. |
+| Filly agent | `care_filly_fe` (a plugin loaded into care_fe) | Captures the mic, shows the page to the model, shows its replies as text, and carries out the model's actions on the page. |
 | Relay | Medispeak (`backend`, Rails) | Holds the credentials and passes messages between the browser and Google. Authorizes, limits and meters each session. |
-| Model | Gemini 3.8 Live on Vertex AI | Hears the audio, decides what to do, calls tools, and speaks back. |
+| Model | Gemini 3.8 Live on Vertex AI | Hears the audio, decides what to do, calls tools, and replies. |
 
 The relay exists because Vertex's Live API is server-to-server only. A browser cannot send the required auth header on a WebSocket, and the Google Cloud service-account token must never reach the browser.
 
@@ -90,8 +90,8 @@ sequenceDiagram
   F->>M: result + the new screen list
   M->>F: tool call: click(7)
   F->>M: result + the new screen list
-  M-->>F: spoken reply + transcript ("Opened Meera's encounter.")
-  F-->>U: plays audio, types the bubble text
+  M-->>F: reply as a transcript ("Opened Meera's encounter.")
+  F-->>U: types the bubble text
 ```
 
 The model decides the next step each time. Filly only executes it and reports back.
@@ -111,8 +111,9 @@ Filly acts for a clinician in a clinical system, so the actions are fenced in on
 ## How the audio and the relay work
 
 - **Mic to model.** The browser captures the mic and converts it to 16 kHz, 16-bit mono PCM in 50 ms frames (`src/lib/agent/live/audio.ts`; an AudioWorklet, with a fallback). Frames go up the WebSocket as they are produced. Google's own voice detection decides when the user has finished a sentence.
-- **Model to speaker.** Filly's voice comes back as 24 kHz PCM and is played back to back. If the user speaks over it, the queued audio is dropped.
-- **Transcripts.** The model also sends text of what it heard and what it said. The text is what fills the bubble; the voice can be muted from the pill and the text still shows.
+- **Replies are text only.** The model still generates its reply as audio (the Live model has no text-only output), but the plugin does not play it. Only the transcript is shown.
+- **Transcripts.** The model sends text of what it heard and what it said. The text is what fills the bubble.
+- **Notes on the screen.** Replies are typed beside the control Filly last pointed at, not in a chat window. To explain where something is or share an idea, the model calls `point_out` with a few words and a control number: Filly flies its arrow there and types the note beside it, without clicking.
 - **The relay** (`Scribe::LiveEndpoint` and `Scribe::LiveRelay` in Medispeak):
   - The route is `GET /api/v2/scribe_sessions/:id/live?token=…`. The token is the same short-lived, single-session `mss_` token Filly already uses for other Medispeak calls. It goes in the query because browsers cannot set headers on a WebSocket, and the parameter is filtered from the logs.
   - It checks the token belongs to that session, the session has not expired, and a live model is configured.
@@ -153,9 +154,9 @@ Plugin (`care_filly_fe`):
 | File | Role |
 | --- | --- |
 | `src/components/filly/FillyAgent.tsx` | The UI: arrow, bubble, pill, confirm countdown, Esc handling, and live/fallback switching. |
-| `src/hooks/useLiveAgent.ts` | Starts and stops the live session, idle timer, reconnects, mute. |
+| `src/hooks/useLiveAgent.ts` | Starts and stops the live session, idle timer, reconnects, mic mute. |
 | `src/lib/agent/live/live-agent.ts` | The WebSocket client: setup, audio frames, transcripts, tool calls. |
-| `src/lib/agent/live/audio.ts` | Mic capture and voice playback. |
+| `src/lib/agent/live/audio.ts` | Mic capture. |
 | `src/lib/agent/live/tools.ts` | The tool list and how each one runs. |
 | `src/lib/agent/screen.ts` | Reads the page into the numbered list. |
 | `src/lib/agent/actions.ts` | The actual click, type, scroll, search and open actions, with the safety checks. |
@@ -184,4 +185,3 @@ Medispeak (`backend`):
 - **Filly says it is not available, or goes back to the old recorder:** the `live` assignment is missing, or the Vertex key or region is wrong. The Medispeak log line `Live relay upstream failed` or `closed … code=` gives the reason (a model "not found" means the model is not offered in that region).
 - **Connection closes right after opening:** the token has expired or belongs to another session. The plugin mints a fresh one for every connection, so check the care_filly backend's token route.
 - **Filly clicks the wrong thing:** the control's accessible name is unclear (an icon button with no label). Add an `aria-label`; it helps screen readers too.
-- **Filly hears itself:** use headphones or mute its voice from the pill. Echo cancellation is on, but speakers close to the mic can still trigger it.

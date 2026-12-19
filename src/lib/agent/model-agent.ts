@@ -2,7 +2,7 @@ import { MedispeakApiError, planAgentStep } from "@/lib/medispeak-api";
 
 import { agentActions } from "./actions";
 import { FILLY_INSTRUCTIONS } from "./instructions";
-import { describeScreen } from "./screen";
+import { describeScreen, elementById } from "./screen";
 import { getAgentSession, resetAgentSession } from "./session";
 import type { AgentContext, AgentResult } from "./types";
 
@@ -67,9 +67,38 @@ export async function runStep(
       await context.navigate(path);
       return { ok: true, message: { key: "agent_opening_page" } };
     }
+    case "say": {
+      const text = step.text?.trim() ?? "";
+      if (!text) return { ok: true, message: { key: "agent_scrolled" } };
+      const entry = step.target ? elementById(step.target) : null;
+      await context.annotate(entry?.element ?? null, text);
+      return { ok: true, message: { key: "agent_say", params: { text } } };
+    }
     case "wait":
       await sleep(SETTLE_MS);
       return { ok: true, message: { key: "agent_scrolled" } };
+    case "move": {
+      const words = (step.text ?? "").toLowerCase();
+      const horizontal = /left/.test(words)
+        ? "left"
+        : /right/.test(words)
+          ? "right"
+          : /cent(er|re)/.test(words)
+            ? "center"
+            : undefined;
+      const vertical = /top/.test(words)
+        ? "top"
+        : /bottom/.test(words)
+          ? "bottom"
+          : /middle/.test(words)
+            ? "middle"
+            : undefined;
+      if (!horizontal && !vertical) {
+        return { ok: false, message: { key: "agent_unknown" } };
+      }
+      context.moveSelf({ horizontal, vertical });
+      return { ok: true, message: { key: "agent_done" } };
+    }
     default:
       return { ok: true, message: { key: "agent_scrolled" } };
   }
@@ -119,9 +148,14 @@ export async function runModelAgent(
       plan = await planAgentStep(handle, request);
     }
     if (plan.say) said = plan.say;
+    if (plan.say && plan.say_target && !plan.steps.length) {
+      const entry = elementById(plan.say_target);
+      if (entry) await context.annotate(entry.element, plan.say);
+    }
 
     for (const step of plan.steps) {
       const result = await runStep(step, context);
+      if (step.command === "say" && result.ok && step.text) said = step.text;
       const name = result.message.params?.name;
       history.push({
         command: step.command,

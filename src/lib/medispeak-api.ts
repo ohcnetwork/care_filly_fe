@@ -230,6 +230,8 @@ export interface AgentScreenElement {
   area?: string;
   /** The placeholder of a field whose name says something else. */
   hint?: string;
+  /** What the card or row around a repeated control says about itself. */
+  within?: string;
   /** Already the active page, tab or selection. */
   current?: boolean;
 }
@@ -259,6 +261,8 @@ export interface AgentPlanStep {
 
 export interface AgentPlanResponse {
   say?: string | null;
+  /** The element `say` is about; the note is typed beside it. */
+  say_target?: number | null;
   steps: AgentPlanStep[];
   done: boolean;
 }

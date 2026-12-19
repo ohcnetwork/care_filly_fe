@@ -23,6 +23,13 @@ export interface AgentContext {
   back: () => void;
   /** Stops listening, after a goodbye. */
   end: () => void;
+  /** Points at an element, if given, and types a note beside it. */
+  annotate: (element: HTMLElement | null, text: string) => Promise<void>;
+  /** Moves Filly to a side of the screen. */
+  moveSelf: (place: {
+    horizontal?: "left" | "center" | "right";
+    vertical?: "top" | "middle" | "bottom";
+  }) => void;
   /** The user stopped everything. */
   cancelled: () => boolean;
 }

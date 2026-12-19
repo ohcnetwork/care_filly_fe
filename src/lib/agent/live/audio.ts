@@ -4,7 +4,6 @@ import {
 } from "@/lib/mic-preference";
 
 const CAPTURE_RATE = 16_000;
-const PLAYBACK_RATE = 24_000;
 /** 50 ms of speech per frame. */
 const FRAME_SAMPLES = 800;
 /** A granted microphone opens well within this; longer means a prompt is up. */
@@ -17,13 +16,6 @@ export function toBase64(buffer: ArrayBuffer): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   }
   return btoa(binary);
-}
-
-function fromBase64(data: string): Uint8Array {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
 }
 
 /** Firefox cannot resample inside an AudioContext, so capture runs at the
@@ -175,61 +167,6 @@ export class MicStreamer {
     for (const node of this.nodes) node.disconnect();
     this.nodes = [];
     this.stream.getTracks().forEach((track) => track.stop());
-    void this.ctx?.close();
-    this.ctx = null;
-  }
-}
-
-/** Plays the model's 24 kHz PCM replies back to back. */
-export class PcmPlayer {
-  private ctx: AudioContext | null = null;
-  private sources = new Set<AudioBufferSourceNode>();
-  private nextStart = 0;
-  muted = false;
-
-  enqueue(base64: string) {
-    if (this.muted) return;
-    const bytes = fromBase64(base64);
-    const samples = new Int16Array(bytes.buffer, 0, bytes.length >> 1);
-    if (!samples.length) return;
-
-    const ctx = (this.ctx ??= new AudioContext());
-    void ctx.resume();
-    const buffer = ctx.createBuffer(1, samples.length, PLAYBACK_RATE);
-    const channel = buffer.getChannelData(0);
-    for (let i = 0; i < samples.length; i++) channel[i] = samples[i] / 32768;
-
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    source.connect(ctx.destination);
-    source.onended = () => this.sources.delete(source);
-    this.nextStart = Math.max(this.nextStart, ctx.currentTime + 0.03);
-    source.start(this.nextStart);
-    this.nextStart += buffer.duration;
-    this.sources.add(source);
-  }
-
-  /** How long what is queued still has to play. */
-  drainMs() {
-    if (!this.ctx || this.muted) return 0;
-    return Math.max(0, (this.nextStart - this.ctx.currentTime) * 1000);
-  }
-
-  /** The user spoke over it, or it was muted: drop whatever is queued. */
-  clear() {
-    for (const source of this.sources) {
-      try {
-        source.stop();
-      } catch {
-        // Already ended.
-      }
-    }
-    this.sources.clear();
-    this.nextStart = 0;
-  }
-
-  close() {
-    this.clear();
     void this.ctx?.close();
     this.ctx = null;
   }

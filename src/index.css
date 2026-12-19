@@ -173,6 +173,19 @@
   -webkit-text-fill-color: transparent;
   animation: filly-shimmer 2.4s linear infinite;
 }
+.filly-shimmer-neutral {
+  background: linear-gradient(
+    100deg,
+    rgb(17 24 39 / 0.3) 0%,
+    rgb(17 24 39) 50%,
+    rgb(17 24 39 / 0.3) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: filly-shimmer 1.4s linear infinite;
+}
 .filly-progress-track {
   background: linear-gradient(
     90deg,
@@ -383,6 +396,7 @@
   .filly-orb,
   .filly-halo,
   .filly-shimmer-text,
+  .filly-shimmer-neutral,
   .filly-progress-track,
   .filly-bar,
   .filly-wave,

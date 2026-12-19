@@ -1,6 +1,6 @@
 import { agentActions } from "../actions";
 import { SETTLE_MS, runStep } from "../model-agent";
-import { describeScreen } from "../screen";
+import { describeScreen, elementById } from "../screen";
 import type { AgentContext, AgentResult } from "../types";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -53,9 +53,38 @@ export const LIVE_TOOLS = [
       },
       { name: "back", description: "Go back to the previous page." },
       {
+        name: "move_filly",
+        description:
+          "Move yourself, Filly, to another place on the screen when asked, such as to the left or to the top.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            horizontal: { type: "STRING", enum: ["left", "center", "right"] },
+            vertical: { type: "STRING", enum: ["top", "middle", "bottom"] },
+          },
+        },
+      },
+      {
+        name: "point_out",
+        description:
+          "Show the clinician something without clicking: points at a control and types a short note beside it. Use it to explain where something is, to suggest an idea, or to answer a question about the page. Say nothing more after it.",
+        parameters: {
+          type: "OBJECT",
+          properties: {
+            text: { type: "STRING", description: "The note, a few words." },
+            id: {
+              type: "INTEGER",
+              description:
+                "The control the note is about, if any. Leave out for a general note.",
+            },
+          },
+          required: ["text"],
+        },
+      },
+      {
         name: "end_conversation",
         description:
-          "Call when the clinician says goodbye or that they are done. Say a brief goodbye after calling it; the conversation then ends.",
+          'Call when the clinician says goodbye or that they are done. Say just "Bye." after calling it; the conversation then ends.',
       },
       {
         name: "open",
@@ -130,7 +159,7 @@ export async function runLiveTool(
 
   const id = Number(args.id);
   if (
-    (name === "click" || name === "type") &&
+    (name === "click" || name === "type" || (name === "point_out" && id)) &&
     window.location.pathname !== seenPath
   ) {
     return {
@@ -160,6 +189,23 @@ export async function runLiveTool(
     case "back":
       result = await runStep({ command: "back" }, context);
       break;
+    case "move_filly":
+      result = await runStep(
+        {
+          command: "move",
+          text: `${String(args.vertical ?? "")} ${String(args.horizontal ?? "")}`,
+        },
+        context,
+      );
+      break;
+    case "point_out": {
+      const text = String(args.text ?? "").trim();
+      if (!text) return { ok: false, result: "no_text" };
+      const entry = id ? elementById(id) : null;
+      if (id && !entry) return { ok: false, result: "no_element" };
+      await context.annotate(entry?.element ?? null, text);
+      return { ok: true, result: "shown" };
+    }
     case "open":
       result = await runStep(
         { command: "open", text: String(args.path ?? "") },

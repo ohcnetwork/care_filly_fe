@@ -4,7 +4,7 @@ import {
 } from "@/lib/medispeak-api";
 
 import { FILLY_LIVE_INSTRUCTIONS } from "../instructions";
-import { MicStreamer, PcmPlayer, requestMic, toBase64 } from "./audio";
+import { MicStreamer, requestMic, toBase64 } from "./audio";
 import { LIVE_TOOLS } from "./tools";
 
 /** Live voice cannot be used here: not configured, or the server is down. */
@@ -60,7 +60,6 @@ export interface LiveCallbacks {
 
 interface LiveAgentOptions {
   handle: MedispeakSessionHandle;
-  muted: boolean;
   runTool: (
     name: string,
     args: Record<string, unknown>,
@@ -70,13 +69,12 @@ interface LiveAgentOptions {
 
 /**
  * One Gemini Live conversation, through Medispeak's relay: the microphone goes
- * up as it is spoken, Filly's voice and transcripts come down, and the model's
+ * up as it is spoken, Filly's replies come down as text, and the model's
  * tool calls run on the page.
  */
 export class LiveAgent {
   private socket: WebSocket | null = null;
   private mic: MicStreamer | null = null;
-  private readonly player = new PcmPlayer();
   private stopped = false;
   private heard = "";
   private said = "";
@@ -87,9 +85,7 @@ export class LiveAgent {
   private endResponded = false;
   private readonly cancelledCalls = new Set<string>();
 
-  constructor(private readonly options: LiveAgentOptions) {
-    this.player.muted = options.muted;
-  }
+  constructor(private readonly options: LiveAgentOptions) {}
 
   async start() {
     const { callbacks } = this.options;
@@ -119,17 +115,11 @@ export class LiveAgent {
     this.stopped = true;
     this.mic?.stop();
     this.mic = null;
-    this.player.close();
     this.socket?.close(1000);
     this.socket = null;
   }
 
-  setMuted(muted: boolean) {
-    this.player.muted = muted;
-    if (muted) this.player.clear();
-  }
-
-  /** Muting stops the microphone reaching Google, not just Filly's voice. */
+  /** Muting stops the microphone reaching Google. */
   setMicMuted(muted: boolean) {
     this.micMuted = muted;
     this.mic?.setEnabled(!muted);
@@ -224,20 +214,17 @@ export class LiveAgent {
       callbacks.onActivity();
     }
     for (const part of content.modelTurn?.parts ?? []) {
-      if (part.inlineData?.data) {
-        this.player.enqueue(part.inlineData.data);
-        callbacks.onActivity();
-      }
+      // The model's voice is not played: its text arrives as a transcript.
+      if (part.inlineData?.data) callbacks.onActivity();
     }
     if (content.outputTranscription?.text) {
       this.said += content.outputTranscription.text;
     }
-    if (content.interrupted) {
-      this.player.clear();
-      this.said = "";
-    }
+    if (content.interrupted) this.said = "";
     if (content.turnComplete) {
-      if (this.said.trim()) callbacks.onSaid(this.said.trim());
+      // A silent turn is transcribed as markers such as <no speech>{pause}.
+      const said = this.said.replace(/<[^>]*>|\{[^}]*\}/g, "").trim();
+      if (said) callbacks.onSaid(said);
       this.said = "";
       this.heardDone = true;
       // The turn after the tool's answer is the goodbye itself.
@@ -245,7 +232,7 @@ export class LiveAgent {
     }
   }
 
-  /** Ends the conversation once Filly's goodbye has played out. */
+  /** Ends the conversation once Filly's goodbye has been shown. */
   private finish() {
     if (this.stopped) return;
     this.endResponded = false;
@@ -253,7 +240,7 @@ export class LiveAgent {
       if (this.stopped) return;
       this.stop();
       this.options.callbacks.onEnded();
-    }, this.player.drainMs() + 300);
+    }, 300);
   }
 
   private async onToolCalls(calls: FunctionCall[]) {

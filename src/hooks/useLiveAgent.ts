@@ -17,7 +17,6 @@ const IDLE_STOP_MS = 60_000;
 /** Connections dropping sooner than this in a row are given up on. */
 const MAX_QUICK_RECONNECTS = 3;
 const HEALTHY_SESSION_MS = 30_000;
-const MUTED_KEY = "filly-live-muted";
 
 /** "asking" while the browser shows its microphone permission prompt. */
 export type LiveState = "off" | "starting" | "asking" | "listening";
@@ -40,17 +39,12 @@ interface UseLiveAgentOptions {
 export function useLiveAgent(options: UseLiveAgentOptions) {
   const [state, setState] = useState<LiveState>("off");
   const [working, setWorking] = useState(false);
-  const [muted, setMutedState] = useState(
-    () => localStorage.getItem(MUTED_KEY) === "1",
-  );
   const agentRef = useRef<LiveAgent | null>(null);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectsRef = useRef(0);
   const startedAtRef = useRef(0);
   const optionsRef = useRef(options);
   optionsRef.current = options;
-  const mutedRef = useRef(muted);
-  mutedRef.current = muted;
   const [micMuted, setMicMutedState] = useState(false);
   const micMutedRef = useRef(false);
 
@@ -95,7 +89,6 @@ export function useLiveAgent(options: UseLiveAgentOptions) {
       }
       const created = new LiveAgent({
         handle,
-        muted: mutedRef.current,
         runTool: (name, args) =>
           runLiveTool(name, args, optionsRef.current.getContext()),
         callbacks: {
@@ -151,12 +144,6 @@ export function useLiveAgent(options: UseLiveAgentOptions) {
     }
   }, [armIdleTimer, clearIdleTimer]);
 
-  const setMuted = useCallback((next: boolean) => {
-    localStorage.setItem(MUTED_KEY, next ? "1" : "0");
-    setMutedState(next);
-    agentRef.current?.setMuted(next);
-  }, []);
-
   const setMicMuted = useCallback(
     (next: boolean) => {
       micMutedRef.current = next;
@@ -173,8 +160,6 @@ export function useLiveAgent(options: UseLiveAgentOptions) {
   return {
     state,
     working,
-    muted,
-    setMuted,
     micMuted,
     setMicMuted,
     start,
