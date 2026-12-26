@@ -1,4 +1,9 @@
-import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
 
 import { resolveCurrentUserId } from "@/lib/fab-position";
 import {
@@ -80,6 +85,22 @@ interface UseFillyLanguageReturn {
   selectLanguage: (code: string) => void;
 }
 
+/** One value for every Filly instance, so a pick shows everywhere at once. */
+let chosen: string | null = null;
+const listeners = new Set<() => void>();
+
+function choose(code: string) {
+  chosen = code;
+  listeners.forEach((listener) => listener());
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 /**
  * Persists the spoken-language hint (per-user) so `useFilly`'s
  * `startRecording` sends the clinician's own choice instead of always
@@ -89,32 +110,29 @@ export function useFillyLanguage(): UseFillyLanguageReturn {
   // Deferred to render (not module scope) so a plugin-config override that
   // loads after mount is still picked up.
   const options = useMemo(resolveFillyLanguageOptions, []);
-  const [language, setLanguageState] = useState(options[0].code);
-  const [storageKey, setStorageKey] = useState<string | null>(null);
+  const picked = useSyncExternalStore(subscribe, () => chosen);
+  const language =
+    picked && options.some((o) => o.code === picked) ? picked : options[0].code;
 
   useLayoutEffect(() => {
+    if (chosen) return;
     let cancelled = false;
     resolveCurrentUserId().then((userId) => {
-      if (cancelled) return;
-      const key = languageStorageKey(userId);
-      const stored = loadStoredLanguage(key);
-      setStorageKey(key);
-      if (stored && options.some((o) => o.code === stored)) {
-        setLanguageState(stored);
-      }
+      if (cancelled || chosen) return;
+      const stored = loadStoredLanguage(languageStorageKey(userId));
+      if (stored && options.some((o) => o.code === stored)) choose(stored);
     });
     return () => {
       cancelled = true;
     };
   }, [options]);
 
-  const selectLanguage = useCallback(
-    (code: string) => {
-      setLanguageState(code);
-      if (storageKey) storeLanguage(storageKey, code);
-    },
-    [storageKey],
-  );
+  const selectLanguage = useCallback((code: string) => {
+    choose(code);
+    void resolveCurrentUserId().then((userId) =>
+      storeLanguage(languageStorageKey(userId), code),
+    );
+  }, []);
 
   return { language, options, selectLanguage };
 }

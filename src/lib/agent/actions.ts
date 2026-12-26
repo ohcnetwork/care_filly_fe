@@ -1,4 +1,4 @@
-import { resolveFacilityIdOrLast } from "@/lib/facility";
+import { ensureFacilityId } from "@/lib/facility";
 import { HttpMethod, type PaginatedResponse, request } from "@/lib/request";
 
 import {
@@ -44,7 +44,7 @@ const navigateAction: AgentAction = {
   id: "navigate",
   description: "Go to the patients list, the encounters list or the home page.",
   run: async ({ page }, { navigate }) => {
-    const facilityId = resolveFacilityIdOrLast();
+    const facilityId = await ensureFacilityId();
     if (page === "home") {
       await navigate("/");
     } else if (!facilityId) {
@@ -64,7 +64,7 @@ const patientSearchAction: AgentAction = {
   id: "patient.search",
   description: "Find patients by name.",
   run: async ({ name }, { navigate }): Promise<AgentResult> => {
-    const facilityId = resolveFacilityIdOrLast();
+    const facilityId = await ensureFacilityId();
     const { results } = await request(
       {
         path: "/api/v1/patient/",
@@ -109,7 +109,7 @@ const encounterOpenAction: AgentAction = {
   id: "encounter.open",
   description: "Open the active encounter of a patient, found by name.",
   run: async ({ name }, { navigate }): Promise<AgentResult> => {
-    const facilityId = resolveFacilityIdOrLast();
+    const facilityId = await ensureFacilityId();
     if (!facilityId) return NEEDS_FACILITY;
     const { results } = await request(
       {
@@ -258,10 +258,15 @@ const typeAction: AgentAction = {
 
 const scrollAction: AgentAction = {
   id: "ui.scroll",
-  description: "Scroll the page up or down.",
-  run: async ({ direction }): Promise<AgentResult> => {
-    const area = scrollAreaAt(window.innerWidth / 2, window.innerHeight / 2);
-    const step = (direction === "up" ? -1 : 1) * window.innerHeight * 0.8;
+  description: "Scroll the page, or the list an element sits in, up or down.",
+  run: async ({ direction, id }): Promise<AgentResult> => {
+    const box = id
+      ? elementById(Number(id))?.element.getBoundingClientRect()
+      : null;
+    const area = box
+      ? scrollAreaAt(box.left + box.width / 2, box.top + box.height / 2)
+      : scrollAreaAt(window.innerWidth / 2, window.innerHeight / 2);
+    const step = (direction === "up" ? -1 : 1) * area.clientHeight * 0.8;
     area.scrollBy({ top: step, behavior: "smooth" });
     return { ok: true, message: { key: "agent_scrolled" } };
   },
@@ -285,6 +290,67 @@ const endAction: AgentAction = {
   },
 };
 
+const LAYERS =
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
+const CLOSE_NAME = /^(cancel|close|dismiss|no|not now)$/i;
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isShown = (element: HTMLElement) =>
+  element.isConnected && element.getClientRects().length > 0;
+
+/** Closes the top popover, menu, sheet or dialog the way a person would:
+ *  its Cancel or Close button, else Esc, else a click outside. */
+const closeAction: AgentAction = {
+  id: "ui.close",
+  description: "Close the open popover, menu, sheet or dialog.",
+  run: async (): Promise<AgentResult> => {
+    const layer = Array.from(document.querySelectorAll<HTMLElement>(LAYERS))
+      .filter(isShown)
+      .at(-1);
+    if (!layer) {
+      return { ok: true, message: { key: "agent_nothing_to_close" } };
+    }
+    const closed = async () => {
+      await wait(300);
+      return !isShown(layer);
+    };
+
+    const button = observeScreen().find(
+      (entry) => layer.contains(entry.element) && CLOSE_NAME.test(entry.name),
+    );
+    if (button) {
+      pressElement(button.element);
+      if (await closed()) return { ok: true, message: { key: "agent_done" } };
+    }
+
+    const focused = document.activeElement as HTMLElement | null;
+    for (const type of ["keydown", "keyup"]) {
+      (focused ?? document.body).dispatchEvent(
+        new KeyboardEvent(type, {
+          key: "Escape",
+          code: "Escape",
+          keyCode: 27,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }
+    if (await closed()) return { ok: true, message: { key: "agent_done" } };
+
+    const overlay = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-slot$="overlay"], [data-radix-dialog-overlay]',
+      ),
+    ).find(isShown);
+    const outside =
+      overlay ?? (document.elementFromPoint(4, 4) as HTMLElement | null);
+    if (outside && !layer.contains(outside)) pressElement(outside);
+    if (await closed()) return { ok: true, message: { key: "agent_done" } };
+
+    return { ok: false, message: { key: "agent_failed" } };
+  },
+};
+
 export const agentActions: AgentAction[] = [
   navigateAction,
   endAction,
@@ -294,4 +360,5 @@ export const agentActions: AgentAction[] = [
   typeAction,
   scrollAction,
   backAction,
+  closeAction,
 ];

@@ -68,8 +68,11 @@ const INTERACTIVE = [
   '[role="link"]',
   '[role="tab"]',
   '[role="menuitem"]',
+  '[role="menuitemcheckbox"]',
+  '[role="menuitemradio"]',
   '[role="option"]',
   '[role="checkbox"]',
+  '[role="radio"]',
   '[role="switch"]',
   '[role="combobox"]',
 ].join(",");
@@ -120,8 +123,16 @@ function accessibleName(element: HTMLElement): string {
     );
   }
 
+  // A custom radio or checkbox (a button) has no text: its label sits beside it.
+  const byFor = element.id
+    ? document.querySelector(`label[for="${CSS.escape(element.id)}"]`)
+    : null;
   return (
-    clean(element.innerText || element.textContent) || clean(element.title)
+    clean(element.innerText || element.textContent) ||
+    clean(element.title) ||
+    clean(byFor?.textContent) ||
+    clean(element.closest("label")?.textContent) ||
+    clean(element.parentElement?.querySelector("label")?.textContent)
   );
 }
 
@@ -182,6 +193,50 @@ export function elementById(id: number): ScreenElement | null {
 
 const MAX_ELEMENTS = 150;
 
+/** The visible text of the open dialog, else the page's main content, or of the
+ *  block around an element: what a summary is written from. */
+export function readPageText(id?: number): string {
+  const entry = id ? elementById(id) : null;
+  let root: HTMLElement | null = null;
+  if (entry) {
+    let node = entry.element.parentElement;
+    for (
+      let depth = 0;
+      node && depth < 8;
+      depth += 1, node = node.parentElement
+    ) {
+      if (node.matches("main, body")) break;
+      if (node.innerText.length >= 300) {
+        root = node;
+        break;
+      }
+    }
+  }
+  root ??=
+    Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).at(
+      -1,
+    ) ??
+    document.querySelector<HTMLElement>("main") ??
+    document.body;
+  return root.innerText
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, 8000);
+}
+
+/** A spinner or skeleton is on screen: a list may be empty only because it has not loaded. */
+export function isLoading(): boolean {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[aria-busy="true"], [data-slot="skeleton"], .animate-pulse, .animate-spin',
+    ),
+  ).some(
+    (element) =>
+      !element.closest(OWN_UI) && element.getClientRects().length > 0,
+  );
+}
+
 /** The page's own heading; the document title often lags behind a route change. */
 function pageTitle() {
   const heading = document.querySelector("main h1, h1")?.textContent;
@@ -191,6 +246,27 @@ function pageTitle() {
 const isCurrent = (element: HTMLElement) =>
   (element.getAttribute("aria-current") ?? "false") !== "false" ||
   element.getAttribute("aria-selected") === "true";
+
+/** Whether a radio, checkbox or switch is on; null for any other control. */
+function checkedOf(element: HTMLElement): boolean | null {
+  if (
+    element instanceof HTMLInputElement &&
+    (element.type === "checkbox" || element.type === "radio")
+  ) {
+    return element.checked;
+  }
+  const role = element.getAttribute("role");
+  if (
+    role === "radio" ||
+    role === "checkbox" ||
+    role === "switch" ||
+    role === "menuitemcheckbox" ||
+    role === "menuitemradio"
+  ) {
+    return element.getAttribute("aria-checked") === "true";
+  }
+  return null;
+}
 
 /** The text around a control, outside any control: what a card says about itself. */
 function surroundingText(element: HTMLElement, name: string): string {
@@ -213,16 +289,73 @@ function surroundingText(element: HTMLElement, name: string): string {
   return "";
 }
 
+const HEADINGS = "h1, h2, h3, h4, [role='heading']";
+
+/** A card's own title sits inside its link or row: that is not a section title. */
+const isSectionTitle = (heading: HTMLElement) =>
+  !heading.closest("a, button, li, [role='button'], [role='link']");
+
+/** Section titles on screen, with the count or note beside each, such as
+ *  "Booked Showing 10 of 23": a list shows only part of its items. */
+function visibleHeadings(): string[] {
+  const found: string[] = [];
+  for (const heading of document.querySelectorAll<HTMLElement>(HEADINGS)) {
+    if (found.length >= 25) break;
+    if (heading.closest(OWN_UI) || !isSectionTitle(heading)) continue;
+    const box = heading.getBoundingClientRect();
+    if (box.width <= 0 || box.height <= 0) continue;
+    if (box.bottom < 0 || box.top > window.innerHeight) continue;
+    const own = clean(heading.innerText || heading.textContent);
+    const beside = clean(heading.parentElement?.innerText);
+    const line = beside.length > own.length ? beside : own;
+    if (line && !found.includes(line)) found.push(line);
+  }
+  return found;
+}
+
+/** The title of the block an element sits in, such as a board column's. */
+function sectionOf(
+  element: HTMLElement,
+  cache: Map<HTMLElement, string>,
+): string {
+  let node = element.parentElement;
+  for (
+    let depth = 0;
+    node && depth < 8;
+    depth += 1, node = node.parentElement
+  ) {
+    if (
+      node.matches(
+        "main, [role='main'], aside, nav, header, body, [role='dialog']",
+      )
+    ) {
+      return "";
+    }
+    let title = cache.get(node);
+    if (title === undefined) {
+      const heading = Array.from(
+        node.querySelectorAll<HTMLElement>(HEADINGS),
+      ).find(isSectionTitle);
+      title = heading ? clean(heading.innerText || heading.textContent) : "";
+      cache.set(node, title);
+    }
+    if (title) return title.slice(0, 40);
+  }
+  return "";
+}
+
 /** The screen as a model reads it. Password values are never included. */
 export function describeScreen() {
   const elements = observeScreen().slice(0, MAX_ELEMENTS);
   const nameCount = new Map<string, number>();
+  const sections = new Map<HTMLElement, string>();
   for (const { name } of elements) {
     nameCount.set(name, (nameCount.get(name) ?? 0) + 1);
   }
   return {
     url: window.location.pathname,
     title: pageTitle(),
+    headings: visibleHeadings(),
     elements: elements.map(({ role, name, element }, index) => {
       const field =
         element instanceof HTMLInputElement ||
@@ -246,15 +379,18 @@ export function describeScreen() {
       // Controls repeated down a list (a card's buttons) are told apart by their card.
       const within =
         (nameCount.get(name) ?? 0) > 1 ? surroundingText(element, name) : "";
+      const section = sectionOf(element, sections);
       return {
         id: index + 1,
         role,
         name,
         area: areaOf(element),
+        ...(section && { section }),
         ...(within && { within }),
         ...((value || shown) && { value: value || shown }),
         ...(hint && { hint }),
         ...(isCurrent(element) && { current: true }),
+        ...(checkedOf(element) !== null && { checked: checkedOf(element) }),
       };
     }),
   };

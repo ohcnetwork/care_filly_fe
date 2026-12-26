@@ -4,6 +4,7 @@ import {
 } from "@/lib/mic-preference";
 
 const CAPTURE_RATE = 16_000;
+const PLAYBACK_RATE = 24_000;
 /** 50 ms of speech per frame. */
 const FRAME_SAMPLES = 800;
 /** A granted microphone opens well within this; longer means a prompt is up. */
@@ -113,6 +114,56 @@ export async function requestMic(
     }
     await clearPreferredMicDeviceId();
     return open();
+  }
+}
+
+/** Plays the model's 24 kHz 16-bit mono PCM chunks back to back. */
+export class PcmPlayer {
+  private readonly ctx = new AudioContext({ sampleRate: PLAYBACK_RATE });
+  private next = 0;
+  private readonly sources = new Set<AudioBufferSourceNode>();
+
+  constructor() {
+    void this.ctx.resume();
+  }
+
+  play(base64: string) {
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    const samples = new Int16Array(bytes.buffer, 0, bytes.length >> 1);
+    const buffer = this.ctx.createBuffer(1, samples.length, PLAYBACK_RATE);
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) channel[i] = samples[i] / 32768;
+    const source = this.ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(this.ctx.destination);
+    const start = Math.max(this.ctx.currentTime + 0.02, this.next);
+    source.start(start);
+    this.next = start + buffer.duration;
+    this.sources.add(source);
+    source.onended = () => this.sources.delete(source);
+  }
+
+  /** Audio is playing, or stopped a moment ago: the microphone would hear it. */
+  get busy() {
+    return this.ctx.currentTime < this.next + 0.3;
+  }
+
+  /** Cuts off what is playing. */
+  clear() {
+    for (const source of this.sources) {
+      try {
+        source.stop();
+      } catch {
+        // Already finished.
+      }
+    }
+    this.sources.clear();
+    this.next = 0;
+  }
+
+  stop() {
+    this.clear();
+    void this.ctx.close();
   }
 }
 

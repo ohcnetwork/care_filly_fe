@@ -1,5 +1,5 @@
 import { useLocation, useRouter } from "@tanstack/react-router";
-import { Keyboard, Mic, MicOff, TriangleAlert, X } from "lucide-react";
+import { Keyboard, Mic, MicOff, Square, TriangleAlert, X } from "lucide-react";
 import {
   type CSSProperties,
   type FormEvent,
@@ -7,26 +7,40 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 
+import { markAgentAction } from "@/lib/agent/activity";
 import { runAgent } from "@/lib/agent/planner";
 import { findVisibleLink } from "@/lib/agent/pointer";
+import { findPages, resolvePage } from "@/lib/agent/routes";
+import { getAgentSession } from "@/lib/agent/session";
 import type { AgentContext, AgentResult } from "@/lib/agent/types";
+import { ensureFacilityId } from "@/lib/facility";
 import type { FillyStatus } from "@/lib/types/filly";
 import { cn } from "@/lib/utils";
 
 import { FillyAvatar } from "@/components/filly/FillyAvatar";
+import { FillyContextMenu } from "@/components/filly/FillyContextMenu";
+import { SummaryCard } from "@/components/filly/SummaryCard";
 
 import { useDraggableFab } from "@/hooks/useDraggableFab";
 import { useFillyLanguage } from "@/hooks/useFillyLanguage";
 import { useFillyPreference } from "@/hooks/useFillyPreference";
 import { useLiveAgent } from "@/hooks/useLiveAgent";
+import { useMicrophoneDevices } from "@/hooks/useMicrophoneDevices";
 import { useTranslation } from "@/hooks/useTranslation";
 import { useVoiceCommands } from "@/hooks/useVoiceCommands";
 
 const SIZE = 75;
+/** Opening a patient from a practitioner's queue starts the brief. */
+const QUEUE_PAGE = /\/queues\//;
+const ENCOUNTER_PAGE = /\/patient\/[^/]+\/encounter\/[^/]+\/updates\/?$/;
+const BRIEF_REQUEST =
+  "The clinician just opened this patient's encounter from the queue. Give the brief now, from the Overview tab.";
+const BRIEF_DELAY_MS = 300;
 /** Dev aid: `localStorage.setItem("filly-debug", "1")` shows what Filly heard. */
 const showsHeard = () => localStorage.getItem("filly-debug") === "1";
 const FLIGHT_MS = 500;
@@ -84,34 +98,74 @@ const center = (box: Box) => ({
   y: box.top + box.height / 2,
 });
 
+/** Splits text at **key terms**, which the model wraps to be highlighted. */
+function pieces(text: string) {
+  return text
+    .split(/\*\*(.+?)\*\*/gs)
+    .map((part, index) => ({ text: part, strong: index % 2 === 1 }))
+    .filter((piece) => piece.text);
+}
+
+/** The first `count` characters of the pieces, key terms highlighted. */
+function Highlighted({
+  parts,
+  count,
+}: {
+  parts: ReturnType<typeof pieces>;
+  count: number;
+}) {
+  let left = count;
+  return (
+    <>
+      {parts.map((part, index) => {
+        if (left <= 0) return null;
+        const shown = part.text.slice(0, left);
+        left -= part.text.length;
+        return part.strong ? (
+          <strong
+            key={index}
+            className="rounded-sm bg-emerald-200/60 px-1 font-semibold text-emerald-950 not-italic box-decoration-clone"
+          >
+            {shown}
+          </strong>
+        ) : (
+          <span key={index}>{shown}</span>
+        );
+      })}
+    </>
+  );
+}
+
 /** Types the text out letter by letter. Screen readers get it whole, and the
  *  full text reserves the space so the bubble does not grow as it types. */
 function TypedText({ text }: { text: string }) {
+  const parts = useMemo(() => pieces(text), [text]);
+  const length = parts.reduce((sum, part) => sum + part.text.length, 0);
   const reducedMotion =
     typeof window !== "undefined" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const [count, setCount] = useState(reducedMotion ? text.length : 0);
+  const [count, setCount] = useState(reducedMotion ? length : 0);
 
   useEffect(() => {
-    setCount(reducedMotion ? text.length : 0);
-  }, [text, reducedMotion]);
+    setCount(reducedMotion ? length : 0);
+  }, [text, length, reducedMotion]);
 
   useEffect(() => {
-    if (count >= text.length) return;
-    const delay = Math.min(30, Math.max(12, 1800 / text.length));
+    if (count >= length) return;
+    const delay = Math.min(30, Math.max(12, 1800 / length));
     const timer = setTimeout(() => setCount(count + 1), delay);
     return () => clearTimeout(timer);
-  }, [count, text]);
+  }, [count, length]);
 
   return (
-    <span className="relative">
-      <span className="sr-only">{text}</span>
+    <span className="relative block whitespace-pre-line">
+      <span className="sr-only">{parts.map((part) => part.text).join("")}</span>
       <span className="invisible" aria-hidden>
-        {text}
+        <Highlighted parts={parts} count={length} />
       </span>
       <span className="absolute inset-0" aria-hidden>
-        {text.slice(0, count)}
-        {count < text.length && (
+        <Highlighted parts={parts} count={count} />
+        {count < length && (
           <span className="ml-px inline-block h-[1em] w-0.5 translate-y-0.5 animate-pulse bg-current" />
         )}
       </span>
@@ -297,6 +351,13 @@ export default function FillyAgent({
     bottom: number;
   } | null>(null);
   const [typing, setTyping] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  /** The controls above Filly show while the pointer is over it, but not
+   *  straight after a click on it, until the pointer has left once. */
+  const [peek, setPeek] = useState(false);
+  const peekBlockedRef = useRef(false);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const mic = useMicrophoneDevices(!!menu);
   const [text, setText] = useState("");
 
   const confirmResolveRef = useRef<((ok: boolean) => void) | null>(null);
@@ -329,6 +390,7 @@ export default function FillyAgent({
 
   /** Filly stays put; its arrow flies out from it and lands on `element`. */
   const point = async (element: HTMLElement) => {
+    markAgentAction();
     const home = avatarHome();
     if (!home) return;
     element.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -364,6 +426,7 @@ export default function FillyAgent({
   };
 
   const go = async (href: string) => {
+    markAgentAction();
     const link = findVisibleLink(href);
     if (!link) {
       void router.navigate({ href });
@@ -410,6 +473,10 @@ export default function FillyAgent({
     },
     cancelled: () => cancelledRef.current,
     moveSelf: fabDrag.moveTo,
+    resolvePage: (path) =>
+      resolvePage(router, path, (target) => !!findVisibleLink(target)),
+    findPages: async (query) =>
+      findPages(router, query, { facilityId: await ensureFacilityId() }),
   });
 
   const execute = async (command: string) => {
@@ -488,6 +555,8 @@ export default function FillyAgent({
 
   const live = useLiveAgent({
     language: fillyLanguage.language,
+    speak: preference.speakEnabled,
+    voice: preference.voice,
     getContext: agentContext,
     onHeard: (spoken) => {
       setHeard(spoken);
@@ -503,6 +572,27 @@ export default function FillyAgent({
     onError: reportError,
   });
   const liveUnavailableRef = useRef(false);
+  const previousPathRef = useRef(pathname);
+  const briefPendingRef = useRef(false);
+  const liveListeningRef = useRef(false);
+  liveListeningRef.current = live.state === "listening";
+  useEffect(() => {
+    const from = previousPathRef.current;
+    previousPathRef.current = pathname;
+    briefPendingRef.current =
+      liveListeningRef.current &&
+      QUEUE_PAGE.test(from) &&
+      ENCOUNTER_PAGE.test(pathname);
+  }, [pathname]);
+  const { ask: askLive, working: liveWorking, state: liveStateNow } = live;
+  useEffect(() => {
+    if (!briefPendingRef.current || liveStateNow !== "listening") return;
+    if (liveWorking) return;
+    const timer = setTimeout(() => {
+      if (askLive(BRIEF_REQUEST)) briefPendingRef.current = false;
+    }, BRIEF_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [pathname, askLive, liveWorking, liveStateNow]);
   // Switching live off in settings ends a conversation already under way.
   const { state: liveState, stop: stopLive } = live;
   useEffect(() => {
@@ -529,6 +619,8 @@ export default function FillyAgent({
 
   const toggle = () => {
     if (recorderBusy) return;
+    setPeek(false);
+    peekBlockedRef.current = true;
     if (voice.state !== "off") voice.stop();
     else if (live.state !== "off") live.stop();
     else void startListening();
@@ -547,6 +639,24 @@ export default function FillyAgent({
     goHome();
   };
 
+  /** A new microphone or language applies to the next listening session. */
+  const restartListening = () => {
+    if (voiceOff) return;
+    voice.stop();
+    live.stop();
+    setTimeout(() => void startListening(), 400);
+  };
+
+  // The recorder takes the microphone, so the commands listener lets go of it.
+  const stopListeningRef = useRef(() => {});
+  stopListeningRef.current = () => {
+    voice.stop();
+    live.stop();
+  };
+  useEffect(() => {
+    if (recorderBusy) stopListeningRef.current();
+  }, [recorderBusy]);
+
   const busy = voice.thinking || running || live.working;
   const debug = showsHeard();
   // Choices and suggestions are buttons, so they stay with Filly; every other
@@ -556,6 +666,13 @@ export default function FillyAgent({
     !confirming &&
     options.length === 0 &&
     !(!result.ok && result.message.key === "agent_unknown");
+  // A long answer (a summary, a list) gets a panel of its own, not the pill's card.
+  const answerText =
+    result && onScreen ? t(result.message.key, result.message.params) : "";
+  const longAnswer =
+    /^\s*(#\s|[-*+!•]\s|\d+[.)]\s)/m.test(answerText) ||
+    answerText.length > 140 ||
+    answerText.includes("\n");
   const showNote =
     (debug && !!heard) || (!!result && !onScreen) || !!confirming;
   const active = !voiceOff || busy || typing || showNote || !!result || !!mood;
@@ -564,6 +681,10 @@ export default function FillyAgent({
   // current step, twice ends Filly.
   /** True when Filly used the key, so the page's own Esc does not run too. */
   const onEscape = () => {
+    if (menu) {
+      setMenu(null);
+      return true;
+    }
     if (!active) return false;
     const now = Date.now();
     if (now - lastEscapeRef.current < 1000) stopAll();
@@ -583,12 +704,54 @@ export default function FillyAgent({
   // key that is already handled (event.defaultPrevented).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // Filly's own synthetic Esc (closing a dialog) is not the user's.
+      if (!event.isTrusted) return;
       if (event.key === "Escape" && onEscapeRef.current()) {
         event.preventDefault();
       }
     };
     document.addEventListener("keydown", onKeyDown, true);
     return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+
+  // Control + Option (Control + Alt on Windows) pressed together and let go,
+  // with no other key between, starts or stops Filly; chords such as
+  // Ctrl+Alt+I stay the page's own.
+  const toggleRef = useRef(toggle);
+  toggleRef.current = toggle;
+  // Opening the session ahead of the start (on hover, or on the first key of
+  // the chord) takes its round trips out of the wait.
+  const prewarm = () => {
+    if (preference.liveEnabled) {
+      void getAgentSession(fillyLanguage.language).catch(() => undefined);
+    }
+  };
+  const prewarmRef = useRef(prewarm);
+  prewarmRef.current = prewarm;
+  useEffect(() => {
+    let armed = false;
+    const isChordKey = (event: KeyboardEvent) =>
+      event.key === "Control" || event.key === "Alt";
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isChordKey(event)) prewarmRef.current();
+      armed = isChordKey(event) && event.ctrlKey && event.altKey;
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (!armed || !isChordKey(event)) return;
+      armed = false;
+      toggleRef.current();
+    };
+    const disarm = () => {
+      armed = false;
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", disarm);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", disarm);
+    };
   }, []);
 
   // The countdown clicks when it ends; moving the mouse hands control back.
@@ -623,10 +786,10 @@ export default function FillyAgent({
         setResult(null);
         setConversation(null);
       },
-      options.length || inConversation ? 25_000 : 8000,
+      options.length || inConversation ? 25_000 : longAnswer ? 60_000 : 8000,
     );
     return () => clearTimeout(timer);
-  }, [heard, result, options.length, inConversation]);
+  }, [heard, result, options.length, inConversation, longAnswer]);
 
   // The ring and label only mark what Filly is about to act on: they go as
   // soon as the click lands, or the page changes.
@@ -728,13 +891,13 @@ export default function FillyAgent({
   const starting = voice.state === "starting" || live.state === "starting";
   const status: FillyStatus = confirming
     ? "paused"
-    : busy || starting
+    : busy
       ? "processing"
       : mood === "happy"
         ? "completed"
         : mood === "failed"
           ? "failed"
-          : listening && !micMuted
+          : (listening && !micMuted) || starting
             ? "recording"
             : "idle";
   const pill =
@@ -767,9 +930,9 @@ export default function FillyAgent({
   // An answer about no control in particular sits in the pill, where Filly
   // already is; one about a control is typed beside that control.
   const dockText =
-    onScreen && result && !noteElement
-      ? t(result.message.key, result.message.params)
-      : null;
+    onScreen && result && !noteElement && !longAnswer ? answerText : null;
+  const panelText =
+    onScreen && result && !noteElement && longAnswer ? answerText : null;
   const dockWarn = !!result && !result.ok;
   const dockBubble = dockText && (
     <p
@@ -902,6 +1065,26 @@ export default function FillyAgent({
 
   return (
     <>
+      {panelText && (
+        <SummaryCard text={panelText} onClose={() => setResult(null)} />
+      )}
+      {menu && (
+        <FillyContextMenu
+          x={menu.x}
+          y={menu.y}
+          active={!voiceOff || busy}
+          listening={listening}
+          micMuted={micMuted}
+          mic={mic}
+          language={fillyLanguage}
+          onClose={closeMenu}
+          onStart={() => void startListening()}
+          onStop={stopAll}
+          onToggleMic={toggleMic}
+          onType={() => setTyping(true)}
+          onSettingsChanged={restartListening}
+        />
+      )}
       {onScreen && result && noteElement && (
         <ScreenNote
           text={t(result.message.key, result.message.params)}
@@ -1016,9 +1199,17 @@ export default function FillyAgent({
       <div
         ref={recorderVisible ? undefined : fabDrag.containerRef}
         className={cn(
-          "fixed z-9999 flex flex-col items-center gap-2",
+          "group/filly fixed z-9999 flex flex-col items-center gap-2",
           !recorderVisible && "right-4 bottom-3 sm:right-6",
         )}
+        onPointerEnter={() => {
+          prewarm();
+          if (!peekBlockedRef.current) setPeek(true);
+        }}
+        onPointerLeave={() => {
+          peekBlockedRef.current = false;
+          setPeek(false);
+        }}
         style={
           recorderVisible
             ? (anchor ?? { right: 24, bottom: 96 })
@@ -1028,20 +1219,75 @@ export default function FillyAgent({
               }
         }
       >
-        <KeepOnScreen>{note}</KeepOnScreen>
+        <KeepOnScreen>
+          {note}
+          {(pill || listening) && (
+            <div
+              className={cn(
+                "pointer-events-none -mb-3 flex items-center gap-1.5 rounded-full bg-white/70 py-1 pr-1 pl-3 opacity-0 shadow-sm ring-1 ring-black/5 backdrop-blur-md transition-opacity group-has-focus-visible/filly:pointer-events-auto group-has-focus-visible/filly:opacity-100",
+                (peek || micMuted) && "pointer-events-auto opacity-100",
+              )}
+            >
+              <span
+                role="status"
+                className={cn(
+                  "text-xs font-medium",
+                  micMuted ? "text-amber-600" : "filly-shimmer-text",
+                )}
+              >
+                {t(micMuted ? "microphone_muted" : (pill ?? "agent_listening"))}
+              </span>
+              {listening && (
+                <button
+                  type="button"
+                  onClick={toggleMic}
+                  title={t(micMuted ? "unmute_microphone" : "mute_microphone")}
+                  aria-label={t(
+                    micMuted ? "unmute_microphone" : "mute_microphone",
+                  )}
+                  aria-pressed={micMuted}
+                  className="flex size-6 items-center justify-center rounded-full bg-black/5 text-gray-600 transition-colors hover:bg-black/10"
+                >
+                  {micMuted ? (
+                    <MicOff className="size-3.5 text-red-600" />
+                  ) : (
+                    <Mic className="size-3.5" />
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setTyping(!typing)}
+                title={t(typing ? "close" : "type_a_command")}
+                aria-label={t(typing ? "close" : "type_a_command")}
+                aria-pressed={typing}
+                className={cn(
+                  "flex size-6 items-center justify-center rounded-full bg-black/5 text-gray-600 transition-colors hover:bg-black/10",
+                  typing && "bg-black/10",
+                )}
+              >
+                <Keyboard className="size-3.5" />
+              </button>
+            </div>
+          )}
+        </KeepOnScreen>
 
         {/* Drag Filly to move it, with its notes; double-click puts it back. */}
         {!recorderVisible && (
           <div
             ref={avatarRef}
             className={cn(
-              "flex touch-none justify-center",
+              "relative flex touch-none justify-center",
               fabDrag.isDragging ? "cursor-grabbing" : "cursor-grab",
             )}
-            title={t("agent_ask_filly")}
+            title={t(voiceOff ? "agent_ask_filly" : "stop_filly")}
             onPointerDown={fabDrag.onPointerDown}
             onClickCapture={fabDrag.onClickCapture}
             onDoubleClick={fabDrag.resetPosition}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setMenu({ x: event.clientX, y: event.clientY });
+            }}
           >
             <FillyAvatar
               status={status}
@@ -1050,6 +1296,11 @@ export default function FillyAgent({
               onClick={toggle}
               dizzySignal={fabDrag.dizzySignal}
             />
+            {!voiceOff && (
+              <span className="pointer-events-none absolute right-1 bottom-1 flex size-5 items-center justify-center rounded-full bg-white/70 opacity-70 shadow-sm ring-1 ring-black/10 transition-colors group-hover/filly:bg-red-400 group-hover/filly:opacity-100 group-hover/filly:ring-0">
+                <Square className="size-2.5 text-gray-500 group-hover/filly:text-white" />
+              </span>
+            )}
           </div>
         )}
 
@@ -1077,6 +1328,15 @@ export default function FillyAgent({
                   className="min-w-0 flex-1 border-0! bg-transparent p-0! text-base text-gray-900 shadow-none! ring-0! outline-none! placeholder:text-gray-500 sm:text-sm"
                 />
                 <button
+                  type="button"
+                  onClick={() => setTyping(false)}
+                  title={t("close")}
+                  aria-label={t("close")}
+                  className="flex size-6 shrink-0 items-center justify-center rounded-full text-gray-400 hover:bg-black/5 hover:text-gray-700"
+                >
+                  <X className="size-3.5" />
+                </button>
+                <button
                   type="submit"
                   aria-label={t("run_command")}
                   className="flex size-8 items-center justify-center rounded-full bg-primary-600 text-white hover:bg-primary-700"
@@ -1098,65 +1358,7 @@ export default function FillyAgent({
               {answerCard}
             </>
           ) : (
-            <>
-              {(pill || listening) && (
-                <div
-                  className={cn(
-                    "flex h-8 items-center gap-1 rounded-full pr-1 pl-3 text-xs font-medium text-gray-900",
-                    glass,
-                  )}
-                >
-                  <span className="mr-3">
-                    <span className={cn(!micMuted && "filly-shimmer-neutral")}>
-                      {t(
-                        micMuted
-                          ? "microphone_muted"
-                          : (pill ?? "agent_listening"),
-                      )}
-                    </span>
-                  </span>
-                  {listening && (
-                    <button
-                      type="button"
-                      onClick={toggleMic}
-                      title={t(
-                        micMuted ? "unmute_microphone" : "mute_microphone",
-                      )}
-                      aria-label={t(
-                        micMuted ? "unmute_microphone" : "mute_microphone",
-                      )}
-                      aria-pressed={micMuted}
-                      className="flex size-6 items-center justify-center rounded-full text-gray-600 hover:bg-black/5 hover:text-gray-900"
-                    >
-                      {micMuted ? (
-                        <MicOff className="size-3.5 text-red-600" />
-                      ) : (
-                        <Mic className="size-3.5" />
-                      )}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setTyping(true)}
-                    title={t("type_a_command")}
-                    aria-label={t("type_a_command")}
-                    className="flex size-6 items-center justify-center rounded-full text-gray-600 hover:bg-black/5 hover:text-gray-900"
-                  >
-                    <Keyboard className="size-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={stopAll}
-                    title={t("stop_filly")}
-                    aria-label={t("stop_filly")}
-                    className="flex size-6 items-center justify-center rounded-full bg-black/10 hover:bg-black/15"
-                  >
-                    <span className="size-2.5 rounded-[3px] bg-gray-900" />
-                  </button>
-                </div>
-              )}
-              {answerCard}
-            </>
+            answerCard
           )}
         </KeepOnScreen>
       </div>

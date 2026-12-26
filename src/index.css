@@ -95,6 +95,21 @@
   animation: filly-pop-in 0.28s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* Rows of an answer rising in one after another */
+@keyframes filly-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.filly-rise {
+  animation: filly-rise 0.4s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 /* Filly's arrow: the loader that fills before a click that changes records */
 @keyframes filly-countdown {
   from {
@@ -392,6 +407,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .filly-pop-in,
+  .filly-rise,
   .filly-spin-slow,
   .filly-orb,
   .filly-halo,

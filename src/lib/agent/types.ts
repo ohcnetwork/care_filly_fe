@@ -32,6 +32,10 @@ export interface AgentContext {
   }) => void;
   /** The user stopped everything. */
   cancelled: () => boolean;
+  /** The path to open for one a model gave: it, a repaired one, or null. */
+  resolvePage: (path: string) => string | null;
+  /** Pages of the application matching some words. */
+  findPages: (query: string) => Promise<{ path: string; needs?: string[] }[]>;
 }
 
 export interface AgentAction {

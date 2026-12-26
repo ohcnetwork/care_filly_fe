@@ -1,10 +1,11 @@
 import { MedispeakApiError, planAgentStep } from "@/lib/medispeak-api";
 
 import { agentActions } from "./actions";
-import { FILLY_INSTRUCTIONS } from "./instructions";
+import { fillyInstructions } from "./instructions";
 import { describeScreen, elementById } from "./screen";
 import { getAgentSession, resetAgentSession } from "./session";
 import type { AgentContext, AgentResult } from "./types";
+import { clinicianName } from "./user";
 
 const MAX_ROUNDS = 8;
 /** Lets the page react to a click before it is looked at again. */
@@ -56,15 +57,19 @@ export async function runStep(
     case "scroll":
       return run("ui.scroll", {
         direction: step.text === "up" ? "up" : "down",
+        id,
       });
     case "back":
       return run("ui.back", {});
+    case "close":
+      return run("ui.close", {});
     case "open": {
       const path = step.text ?? "";
-      if (!isInAppPath(path)) {
-        return { ok: false, message: { key: "agent_unknown" } };
+      const resolved = isInAppPath(path) ? context.resolvePage(path) : null;
+      if (!resolved) {
+        return { ok: false, message: { key: "agent_unknown_page" } };
       }
-      await context.navigate(path);
+      await context.navigate(resolved);
       return { ok: true, message: { key: "agent_opening_page" } };
     }
     case "say": {
@@ -131,7 +136,7 @@ export async function runModelAgent(
     }
     const request = {
       utterance,
-      instructions: FILLY_INSTRUCTIONS,
+      instructions: fillyInstructions(language, await clinicianName()),
       screen: describeScreen(),
       history,
     };

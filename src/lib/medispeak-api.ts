@@ -16,6 +16,8 @@ export interface MedispeakSessionHandle {
   sessionId: string;
   medispeakSessionId: string;
   token: string;
+  /** When `token` was minted: a fresh one is reused instead of minting another. */
+  tokenAt?: number;
 }
 
 export interface MedispeakResult {
@@ -140,6 +142,7 @@ export async function createMedispeakSession(
     sessionId: data.session_id,
     medispeakSessionId: data.medispeak_session_id,
     token: data.token,
+    tokenAt: Date.now(),
   };
 }
 
@@ -232,6 +235,10 @@ export interface AgentScreenElement {
   hint?: string;
   /** What the card or row around a repeated control says about itself. */
   within?: string;
+  /** Whether a radio, checkbox or switch is on. */
+  checked?: boolean;
+  /** The title of the block it sits in, such as a board column (Booked). */
+  section?: string;
   /** Already the active page, tab or selection. */
   current?: boolean;
 }
@@ -249,7 +256,13 @@ export interface AgentPlanRequest {
   utterance: string;
   /** Who the agent is and what the application is; Medispeak's prompt is generic. */
   instructions?: string;
-  screen: { url: string; title: string; elements: AgentScreenElement[] };
+  screen: {
+    url: string;
+    title: string;
+    /** Section titles with the count beside each, such as "Booked Showing 10 of 23". */
+    headings?: string[];
+    elements: AgentScreenElement[];
+  };
   history: AgentHistoryEntry[];
 }
 
@@ -275,7 +288,11 @@ export interface AgentPlanResponse {
 export async function openLiveSocket(
   handle: MedispeakSessionHandle,
 ): Promise<WebSocket> {
-  handle.token = await refreshToken(handle.sessionId);
+  // Tokens live 15 minutes: one minted in the last 5 saves a round trip.
+  if (!handle.tokenAt || Date.now() - handle.tokenAt > 5 * 60_000) {
+    handle.token = await refreshToken(handle.sessionId);
+    handle.tokenAt = Date.now();
+  }
   const url = new URL(
     `${requireMedispeakBase()}/scribe_sessions/${handle.medispeakSessionId}/live`,
   );

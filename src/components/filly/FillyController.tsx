@@ -62,6 +62,8 @@ interface FillyControllerProps {
   /** Path and query of the open form. */
   url?: string;
   onActiveChange?: (active: boolean) => void;
+  /** Bumped when Filly opened this form: recording starts by itself. */
+  autoStart?: number;
 }
 
 // Opt-out 3D mascot experience — on by default, replacing the plain
@@ -130,6 +132,7 @@ function FillyControllerInner({
   subject,
   url,
   onActiveChange,
+  autoStart,
 }: FillyControllerProps) {
   const { t } = useTranslation();
   // Routes within the app, so a recording in progress survives the jump.
@@ -589,6 +592,24 @@ function FillyControllerInner({
   const handleStart = async () => {
     await beginRecording();
   };
+
+  const handledAutoStartRef = useRef(0);
+  const startRef = useRef(handleStart);
+  startRef.current = handleStart;
+  useEffect(() => {
+    if (!autoStart || autoStart === handledAutoStartRef.current) return;
+    if (preference.isLoading || !preference.enabled || !invoke) return;
+    if (filly.status !== "idle" || filly.isStarting) return;
+    handledAutoStartRef.current = autoStart;
+    void startRef.current();
+  }, [
+    autoStart,
+    preference.isLoading,
+    preference.enabled,
+    invoke,
+    filly.status,
+    filly.isStarting,
+  ]);
 
   const openMenuFromContextMenu = (e: ReactMouseEvent) => {
     e.preventDefault();

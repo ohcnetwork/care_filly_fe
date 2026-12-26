@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { getAgentSession, resetAgentSession } from "@/lib/agent/session";
-import { resolveFacilityIdOrLast } from "@/lib/facility";
 import { VadRecorder } from "@/lib/filly-engine";
 import {
   MedispeakApiError,
@@ -95,11 +94,6 @@ export function useVoiceCommands({
 
   const start = useCallback(async () => {
     if (recorderRef.current) return;
-    const facilityId = resolveFacilityIdOrLast();
-    if (!facilityId) {
-      optionsRef.current.onError("agent_needs_facility");
-      return;
-    }
     setState("starting");
     try {
       await ensureFillyBackendAvailable();

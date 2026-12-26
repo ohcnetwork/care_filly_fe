@@ -28,6 +28,8 @@ interface FillyPreference {
   enabled: boolean;
   field_fill_delay_ms: FieldFillDelayMs;
   live_enabled: boolean;
+  speak_enabled: boolean;
+  voice: string;
 }
 
 function readFillyPreference(
@@ -51,12 +53,18 @@ interface UseFillyPreferenceReturn {
   fieldFillDelayMs: FieldFillDelayMs;
   /** Live voice is on unless the user switched it off. */
   liveEnabled: boolean;
+  /** Spoken replies are off unless the user switched them on. */
+  speakEnabled: boolean;
+  /** The voice for spoken replies; empty means the model's own. */
+  voice: string;
   isLoading: boolean;
   error: string | null;
   isSaving: boolean;
   setEnabled: (enabled: boolean) => Promise<void>;
   setFieldFillDelayMs: (delay: FieldFillDelayMs) => Promise<void>;
   setLiveEnabled: (enabled: boolean) => Promise<void>;
+  setSpeakEnabled: (enabled: boolean) => Promise<void>;
+  setVoice: (voice: string) => Promise<void>;
 }
 
 export function useFillyPreference(): UseFillyPreferenceReturn {
@@ -109,6 +117,8 @@ export function useFillyPreference(): UseFillyPreferenceReturn {
     enabled: Boolean(filly.enabled),
     fieldFillDelayMs: delay === 0 || delay === 100 ? delay : 500,
     liveEnabled: filly.live_enabled !== false,
+    speakEnabled: filly.speak_enabled === true,
+    voice: typeof filly.voice === "string" ? filly.voice : "",
     isLoading,
     error: error instanceof Error ? error.message : null,
     isSaving: mutation.isPending,
@@ -120,6 +130,12 @@ export function useFillyPreference(): UseFillyPreferenceReturn {
     },
     setLiveEnabled: async (liveEnabled: boolean) => {
       await mutation.mutateAsync({ live_enabled: liveEnabled });
+    },
+    setSpeakEnabled: async (speakEnabled: boolean) => {
+      await mutation.mutateAsync({ speak_enabled: speakEnabled });
+    },
+    setVoice: async (voice: string) => {
+      await mutation.mutateAsync({ voice });
     },
   };
 }

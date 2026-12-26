@@ -8,7 +8,6 @@ import {
 import { runLiveTool } from "@/lib/agent/live/tools";
 import { getAgentSession } from "@/lib/agent/session";
 import type { AgentContext } from "@/lib/agent/types";
-import { resolveFacilityIdOrLast } from "@/lib/facility";
 
 import { describeRecordingError } from "@/hooks/useFilly";
 
@@ -25,6 +24,8 @@ export type LiveStartOutcome = "started" | "unavailable" | "failed";
 
 interface UseLiveAgentOptions {
   language: string;
+  speak: boolean;
+  voice: string;
   getContext: () => AgentContext;
   onHeard: (text: string) => void;
   onSaid: (text: string) => void;
@@ -73,10 +74,6 @@ export function useLiveAgent(options: UseLiveAgentOptions) {
 
   const start = useCallback(async (): Promise<LiveStartOutcome> => {
     if (agentRef.current) return "started";
-    if (!resolveFacilityIdOrLast()) {
-      optionsRef.current.onError("agent_needs_facility");
-      return "failed";
-    }
     setState("starting");
 
     let agent: LiveAgent | null = null;
@@ -89,6 +86,9 @@ export function useLiveAgent(options: UseLiveAgentOptions) {
       }
       const created = new LiveAgent({
         handle,
+        language: optionsRef.current.language,
+        speak: optionsRef.current.speak,
+        voice: optionsRef.current.voice,
         runTool: (name, args) =>
           runLiveTool(name, args, optionsRef.current.getContext()),
         callbacks: {
@@ -157,6 +157,11 @@ export function useLiveAgent(options: UseLiveAgentOptions) {
 
   useEffect(() => () => stop(), [stop]);
 
+  const ask = useCallback(
+    (text: string) => agentRef.current?.ask(text) ?? false,
+    [],
+  );
+
   return {
     state,
     working,
@@ -164,5 +169,6 @@ export function useLiveAgent(options: UseLiveAgentOptions) {
     setMicMuted,
     start,
     stop,
+    ask,
   };
 }
